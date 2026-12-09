@@ -2,6 +2,8 @@
 
 De blokkenwereld van [Ruben's rommelhoekje](https://rubensrommelhoekje.nl/rommelblok.html): een eigen spel met een eigen WebGL2-motor, zonder scripts van buiten. Er is niets van Minecraft overgenomen.
 
+**Op de site heet het spel sinds 9 december 2026 Blokkenrijk** (de naam die je ziet: de titel, het logo en de teksten). Het bestand (`rommelblok.html`), de opslag (`rommelblok-v3`, IndexedDB `rommelblok`), het scorebord, de werelden (`.rommelblok`) en de namen in de code heten nog Rommelblok, zodat niemand iets kwijtraakt. **Samen spelen is gestopt**: de spelserver op de VPS gaat weg. Bouw de pagina voor de site dus zonder `--samen`.
+
 Dit project bevat drie delen, die dezelfde spelregels delen:
 
 - de **browserversie**, voor de site: één bestand, `rommelblok.html`;
@@ -54,6 +56,7 @@ node site/maak-pagina.js --gedeeld /pad/naar/mijn-website/rommelblok.html
   4. de grapjes, vlak voor `</body>`.
 - **Het veiligheidsbeleid** staat in `site/kop.html`.
 - **De pagina is niet verkleind**, zodat ze leesbaar blijft.
+- **Sinds 9 december 2026 zonder `--samen`**: samen spelen is gestopt.
 - **`--samen wss://blok.rubensrommelhoekje.nl/samen`** zet de knop Samen spelen aan, met dat adres. Zonder deze optie staat de knop uit (zo blijft het tot de server echt draait, in stap 7). Om te testen kan het altijd met `?samen=lokaal` (de server op hetzelfde adres als de pagina).
 
 ## Bewijs dat de ombouw niets veranderde

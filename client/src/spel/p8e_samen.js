@@ -41,7 +41,7 @@ function samenVergeet(id) { opslag.samen = samenLijst().filter(e => e.i !== id);
 
 // ---------------- waarom het niet lukt (de redenen van de server)
 const SAMEN_REDEN = {
-  versie: 'Er is een nieuwe versie van Rommelblok. Ververs de pagina.',
+  versie: 'Er is een nieuwe versie van Blokkenrijk. Ververs de pagina.',
   code: 'Die code klopt niet. Kijk hem nog eens goed na.',
   vol: 'Deze wereld is vol.',
   geweerd: 'Je mag niet meer in deze wereld komen.',

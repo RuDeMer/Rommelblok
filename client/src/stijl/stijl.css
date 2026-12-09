@@ -125,7 +125,7 @@ body:not(.rb-speelt) .rb-kruis, body:not(.rb-speelt) .rb-onder, body:not(.rb-spe
 /* ---------------- beginscherm */
 .rb-begin { width: min(100%, 52rem); display: flex; flex-direction: column; gap: 1rem; padding-bottom: 1rem; }
 .rb-bord { text-align: center; margin-top: .4rem; }
-.rb-logo { margin: 0; display: inline-flex; gap: clamp(2px, .6vw, 4px); flex-wrap: nowrap; justify-content: center; font-size: clamp(1.35rem, 7.2vw, 4rem); font-weight: 800; line-height: 1; }
+.rb-logo { margin: 0; display: inline-flex; gap: clamp(2px, .6vw, 4px); flex-wrap: nowrap; justify-content: center; font-size: clamp(1.35rem, 6.5vw, 4rem); font-weight: 800; line-height: 1; }
 .rb-logo span { display: inline-grid; place-items: center; width: 1.08em; height: 1.08em; border-width: clamp(2px, .5vw, 3px) !important; background: linear-gradient(145deg, #7CC452 0 28%, #5FA83E 28% 33%, #A97A4A 33%, #8A5A36); color: var(--papier); border: 3px solid var(--tape); border-radius: 8px; box-shadow: 0 5px 0 var(--tape); text-shadow: 0 3px 0 var(--tape); }
 .rb-logo span:nth-child(odd) { transform: rotate(-3deg); } .rb-logo span:nth-child(3n) { transform: rotate(2.5deg) translateY(3px); }
 .rb-sub { margin: .9rem auto 0; max-width: 32rem; font-weight: 600; color: var(--zacht); text-shadow: 0 2px 6px rgba(0,0,0,.6); }
