@@ -51,7 +51,7 @@ const LOGBOEK = [
 const LB = {}; LOGBOEK.forEach(m => { LB[m[0]] = m; });
 const LB_GROEPEN = [['begin', 'Het begin'], ['leven', 'Overleven'], ['verkennen', 'Verkennen'], ['mijnbouw', 'Mijnbouw'], ['bouwen', 'Bouwen en maken']];
 // rangen: vanaf hoeveel mijlpalen
-const RANGEN = [[0, 'Kleine rommelaar'], [4, 'Echte houthakker'], [10, 'Dappere verkenner'], [17, 'Grote avonturier'], [25, 'Meester van de rommel'], [33, 'Legende van Rommelblok']];
+const RANGEN = [[0, 'Kleine rommelaar'], [4, 'Echte houthakker'], [10, 'Dappere verkenner'], [17, 'Grote avonturier'], [25, 'Meester van de rommel'], [33, 'Legende van Blokkenrijk']];
 // welke voorwerpen welke mijlpaal geven
 const LB_DING = {
   hout: G.TAG['#stam'], werkbank: [B.werkbank], houweel: [I.houweel_hout], steen: [B.kei], oven: [B.oven], fakkel: [B.fakkel],

@@ -1,6 +1,10 @@
 <script>
 (function () {
-  try { const h = sessionStorage.getItem('koppel-herstel'); if (h) { const d = JSON.parse(h); for (const [k, v] of Object.entries(d)) localStorage.setItem(k, v); sessionStorage.removeItem('koppel-herstel'); sessionStorage.setItem('koppel-melding', '1'); } } catch (e) {}
+  try { const h = sessionStorage.getItem('koppel-herstel'); if (h) { const d = JSON.parse(h); for (const [k, v] of Object.entries(d)) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
+    // welke versie van de server nu op dit apparaat staat (zie koppelSync), zodat de volgende keer gewoon verder gaat
+    const v = JSON.parse(sessionStorage.getItem('koppel-herstel-v') || 'null'), K = JSON.parse(localStorage.getItem('rommelhoekje-koppel') || 'null');
+    if (v && K && K.code === v.code) { K.staat = Object.assign(K.staat || {}, v.staat || {}); localStorage.setItem('rommelhoekje-koppel', JSON.stringify(K)); }
+    sessionStorage.removeItem('koppel-herstel'); sessionStorage.removeItem('koppel-herstel-v'); if (!['koppel-hulp', 'koppel-vervangen', 'koppel-samen', 'koppel-geweigerd', 'koppel-opnieuw', 'koppel-terug'].some(x => sessionStorage.getItem(x))) sessionStorage.setItem('koppel-melding', '1'); } } catch (e) {}
 })();
 (function () {
   // rommelhoekje-speler: gedeeld door alle pagina's van de site (zelfde adres = zelfde opslag)
@@ -37,22 +41,52 @@
   // Elk spel bewaart zijn beste score in deze browser. Doe je mee, dan sturen we die vanzelf door,
   // ook als je niet op de scorebordpagina komt. Alleen wat nieuw of beter is, gaat de deur uit.
   const lees = k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+  // De Vlaaienbakker: een getal boven 10^300 staat in zijn opslag op dat plafond, en precies als tekst in s.groot[pad] ("4.2e400").
+  // vbLog geeft de 10-log (0 of niets: -Infinity), net als de scoreserver.
+  const vbLog = (s, pad) => {
+    if (!s) return -Infinity;
+    const P = pad.startsWith('gilde.') ? 1e270 : 1e300, x = pad.split('.').reduce((o, k) => (o == null ? undefined : o[k]), s);
+    const r = s.groot && /^\s*(\d+(?:\.\d+)?)(?:e([+-]?\d+))?\s*$/i.exec(String(s.groot[pad] || '')), g = r && parseFloat(r[1]) > 0 ? Math.log10(parseFloat(r[1])) + (r[2] ? parseInt(r[2], 10) : 0) : NaN;
+    if (typeof x !== 'number' || !isFinite(x)) return isFinite(g) ? g : -Infinity;
+    if (isFinite(g) && x >= P / 1e20) return g;
+    return x > 0 ? Math.log10(x) : -Infinity;
+  };
+  // spellen die hun score als 10-log sturen, en borden die een oude scoreserver nog niet kent (dan zeggen we niets)
+  const LOG_SPEL = { vlaai: 1 }, NIEUW_BORD = { oerknal: 1, vbpres: 1, kroonklok: 1, casino: 1, cryptisch: 1, letterval: 1, klinker: 1, helpdesk: 1, quiz: 1, glas: 1 };
+  const vkey = spel => (LOG_SPEL[spel] ? spel + '~log' : spel);
+  // de woordspellen (2026-11-06): je beste reeks (dagen op rij gelukt) en hoe vaak in één keer goed (het teken 1 of A)
+  const woordBron = k => { const s = lees(k), d = s && typeof s.d === 'string' ? s.d : ''; let b = 0, r = 0, een = 0; for (const x of d) { if (/[0-9A-I]/.test(x)) { r++; b = Math.max(b, r); if (x === '1' || x === 'A') een++; } else r = 0; } return b ? [b, een] : null; };
   const BRONNEN = {
+    cryptisch: () => woordBron('cryptisch-v1'), letterval: () => woordBron('letterval-v1'), klinker: () => woordBron('klinkermijnen-v1'),
+    // Casino Rommelroyaal: alle punten van de hand van de dag (elke dag hooguit 100), en je beste week (de week begint op maandag)
+    casino: () => { const s = lees('rommelcasino-v1'); if (!s || !s.dag || typeof s.dag !== 'object') return null; let t = 0; const w = {}; for (const [d, x] of Object.entries(s.dag)) { const p = Array.isArray(x) ? Math.max(0, Math.min(100, Math.round(+x[0] || 0))) : 0; t += p; const W = Math.floor((+d + 3) / 7); w[W] = (w[W] || 0) + p; } return t ? [t, Math.max(0, ...Object.values(w))] : null; },
+    // Het Grote Proefwerk: alle punten van de shows van de dag (op de dag zelf gespeeld, hooguit 100.000 per dag), en je langste reeks
+    quiz: () => { const s = lees('rommelquiz-v1'); if (!s || !s.d || typeof s.d !== 'object') return null; let t = 0; const ds = []; for (const [d, u] of Object.entries(s.d)) if (Array.isArray(u) && /[ghf]/.test(String(u[2])) && !u[3]) { t += Math.max(0, Math.min(100000, Math.round(+u[0] || 0))); ds.push(+d); } ds.sort((a, c) => a - c); let b = 0, r = 0; ds.forEach((d, k) => { r = k && d === ds[k - 1] + 1 ? r + 1 : 1; b = Math.max(b, r); }); return t ? [t, b] : null; },
+    // Rommelglas (2026-12-09): de opgeloste ruitjes van de bestellingen, en je langste reeks met de puzzel van de dag (op de dag zelf opgelost)
+    glas: () => { const s = lees('rommelglas-v1'); if (!s || !s.op || typeof s.op !== 'object') return null; const n = Object.keys(s.op).filter(k => /^g\d+-\d+$/.test(k)).length, dg = s.dag && typeof s.dag === 'object' ? s.dag : {}; const ds = Object.keys(dg).filter(d => Array.isArray(dg[d]) && +dg[d][2]).map(Number).sort((a, c) => a - c); let b = 0, r = 0; ds.forEach((d, k) => { r = k && d === ds[k - 1] + 1 ? r + 1 : 1; b = Math.max(b, r); }); return n || b ? [Math.min(2000, n), b] : null; },
     gevoel: () => { const s = lees('opgevoel-v1'); return s && s.stat && s.stat.dag && s.stat.dag.best ? [s.stat.dag.best, (s.reeks && s.reeks.lengte) || 0] : null; },
+    groepjes: () => { const s = lees('rommelgroepjes-v1'); if (!s || !s.p) return null; let b = 0, r = 0, v = -9, z = 0; for (const d of Object.keys(s.p).map(Number).filter(n => n > 0).sort((a, c) => a - c)) { const x = String(s.p[d]); if (x[0] === 'w') { r = d === v + 1 ? r + 1 : 1; v = d; b = Math.max(b, r); } if ((x[0] === 'w' || x[0] === 'a') && x[1] === '0') z++; } return b ? [b, z] : null; },
+    reclame: () => { const s = lees('reclame-v1'); if (!s || !s.s) return null; let n = 0; for (const v of Object.values(s.s)) for (const c of String(v)) n += Math.min(3, +c || 0); return n ? [n, (s.dag && s.dag.b) || 0] : null; },
+    helpdesk: () => { const s = lees('helpdesk-v1'); if (!s || !s.lv) return null; let st = 0; for (const r of Object.values(s.lv)) st += ((r && r.s) || []).filter(Boolean).length; return st ? [st, (s.eind || []).length] : null; },
+    huis: () => { const s = lees('huisopstelten-v1'); return s && s.besteDag > 0 ? [Math.round(s.besteDag), Object.values(s.k || {}).reduce((n, k) => n + ((k && k.s) || []).filter(Boolean).length, 0)] : null; },
+    duiker: () => { const s = lees('rubendeduiker-v1'); return s && s.beste && s.beste.avond > 0 ? [Math.round(s.beste.avond), Object.keys(s.boek || {}).length] : null; },
     wheels: () => { const s = lees('rommelwheels-v1'); if (!s || !s.levels) return null; let p = 0, st = 0; for (const r of Object.values(s.levels)) { p += r.punten || 0; st += (r.gehaald ? 1 : 0) + (r.alle ? 1 : 0) + (r.heel ? 1 : 0); } return p ? [p, st] : null; },
-    vlaai: () => { const s = lees('vlaaienbakker-v1'); return s && s.totaal >= 1 ? [Math.floor(s.totaal), Math.floor(s.vpsNu || 0)] : null; },
+    vlaai: () => { const s = lees('vlaaienbakker-v1'), L = vbLog(s, 'totaal'); return L >= 0 ? [L, Math.max(0, vbLog(s, 'vpsNu'))] : null; },
+    oerknal: () => { const s = lees('vlaaienbakker-v1'), o = s && s.oer; return o && o.n > 0 ? [Math.floor(Math.pow(10, Math.min(15, vbLog(s, 'oer.ooit')))), o.n] : null; },
+    vbpres: () => { const s = lees('vlaaienbakker-v1'); return s && Array.isArray(s.pres) && s.pres.length ? [s.pres.length, s.mijl || 0] : null; },
     woord: () => { const s = lees('rommelwoord-stats-v1'); return s && s.besteReeks > 0 ? [s.besteReeks, s.gewonnen || 0] : null; },
     poker: () => { const s = lees('rommelpoker-record'); return s && s.verst > 0 ? [s.verst, Math.round(s.beste || 0)] : null; },
     bel: () => { const s = lees('rommelbel-v1'); return s && s.eindeloos ? [s.eindeloos, Object.values(s.sterren || {}).reduce((a, b) => a + b, 0)] : null; },
     rob: () => { const s = lees('rommelrob-v1'); return s && s.best ? [s.best, s.totaal || 0] : null; },
     arend: () => { const s = lees('rommelarend-v1'); if (!s) return null; const p = (s.ontdekt || []).length * 100 + (s.veren || []).length * 25 + Object.values(s.races || {}).reduce((a, r) => a + ({ goud: 300, zilver: 200, brons: 100 }[r.medaille] || 0), 0); return p ? [p, (s.ontdekt || []).length] : null; },
-    kroon: () => { const s = lees('rommelkroon-v1'); if (!s || !s.opgelost) return null; const o = Object.values(s.opgelost); return o.length ? [o.length, o.reduce((a, x) => a + x.tijd, 0)] : null; },
+    kroon: () => { const s = lees('rommelkroon-v1'); if (!s || !s.opgelost) return null; const o = Object.values(s.opgelost); return o.length ? [Math.min(1000, o.length), o.reduce((a, x) => a + x.tijd, 0)] : null; },
+    kroonklok: () => { const s = lees('rommelkroon-v1'), k = s && s.klok; return k && k.b > 0 ? [Math.min(200, k.b), k.n || 0] : null; },
     ritme: () => { const s = lees('rommelritme-v1'); if (!s || !s.best) return null; const som = Object.values(s.best).reduce((a, b) => a + b, 0); return som > 0 ? [som, Object.values(s.pogingen || {}).reduce((a, b) => a + b, 0)] : null; },
     vlieger: () => { const s = lees('vouwvlieger-v1'); return s && s.best > 0 ? [s.best, s.sterren || 0] : null; },
     beest: () => { const s = lees('rommelbeesten-v1'); if (!s || !s.bezit) return null; let u = 0, t = 0; for (const [id, b] of Object.entries(s.bezit)) { const n = (b[0] || 0) + (b[1] || 0); t += n; if (n > 0 && /^zs/.test(id)) u++; } return u ? [u, t] : null; },
   };
   const VKEY = 'rommelhoekje-verstuurd';
-  const onthoud = (spel, score, extra) => { const v = lees(VKEY) || {}; const o = v[spel]; if (!o || o.naam !== speler.naam || score > o.s || (score === o.s && extra > o.e)) { v[spel] = { s: score, e: extra, naam: speler.naam }; try { localStorage.setItem(VKEY, JSON.stringify(v)); } catch (e) {} } };
+  const onthoud = (spel, score, extra) => { const v = lees(VKEY) || {}, k = vkey(spel); const o = v[k]; if (!o || o.naam !== speler.naam || score > o.s || (score === o.s && extra > o.e)) { v[k] = { s: score, e: extra, naam: speler.naam }; try { localStorage.setItem(VKEY, JSON.stringify(v)); } catch (e) {} } };
   let bezig = false;
   async function synchroniseer() {
     if (bezig || !speler || !speler.naam) return; bezig = true;
@@ -62,7 +96,7 @@
       for (const [spel, bron] of Object.entries(BRONNEN)) {
         let w = null; try { w = bron(); } catch (e) {}
         if (!w) continue;
-        const o = v[spel];
+        const o = v[vkey(spel)];
         if (o && o.naam === speler.naam && o.s >= w[0] && o.e >= w[1]) continue;
         await API.stuur(spel, w[0], w[1]);
       }
@@ -92,16 +126,19 @@
       await synchroniseer();
       return uitslag;
     },
-    // een score insturen (de server bewaart alleen je beste)
+    // een score insturen (de server bewaart alleen je beste). De Vlaaienbakker stuurt de 10-log (LOG_SPEL): dan gaat ook het gewone getal
+    // mee (hooguit 10^300), zodat een oudere scoreserver hem nog aanneemt.
     async stuur(spel, score, extra, direct) {
       laatst[spel] = [score, extra || 0];
       if (!API.doetMee()) return null;
       const inst = await klaar; if (!adres(inst)) return null;
+      const rauw = L => (L < 15 ? Math.round(Math.pow(10, L)) : Math.pow(10, Math.min(300, L)));
+      const lijf = LOG_SPEL[spel] ? { spel, naam: speler.naam, geheim: speler.geheim, score: rauw(score), extra: rauw(extra || 0), log: score, elog: extra || 0 } : { spel, naam: speler.naam, geheim: speler.geheim, score, extra: extra || 0 };
       try {
-        const r = await metTijd(adres(inst) + '/score', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, keepalive: true, body: JSON.stringify({ spel, naam: speler.naam, geheim: speler.geheim, score, extra: extra || 0 }) });
+        const r = await metTijd(adres(inst) + '/score', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, keepalive: true, body: JSON.stringify(lijf) });
         const j = await r.json().catch(() => ({}));
         if (r.ok) onthoud(spel, score, extra || 0);
-        if (!r.ok && j.fout) document.dispatchEvent(new CustomEvent('scorebord-fout', { detail: j.fout }));
+        if (!r.ok && j.fout && !NIEUW_BORD[spel] && !/^[kcp]w\d/.test(spel)) document.dispatchEvent(new CustomEvent('scorebord-fout', { detail: j.fout }));
         return r.ok ? j : null;
       } catch (e) { return null; }
     },
@@ -123,7 +160,36 @@
       if (!(await API.actief())) { el.hidden = true; return; }
       tekenBlok(el);
     },
+    // een nep-advertentie voor een ander spel van het rommelhoekje (banners.js), voor een rustig moment zoals het eindscherm.
+    // Een spel roept dit zelf aan; de ruimte wordt meteen vrijgehouden. Opties (zie banners.js): vorm ('blok', 'hoog' of 'lijst'),
+    // niet (pagina's die niet mogen), soms (hooguit eens per 10 minuten), wissel (false: niet rouleren).
+    banner(el, opties) {
+      if (!el) return;
+      opties = opties || {};
+      const pagina = (location.pathname.split('/').pop() || 'index.html').toLowerCase();
+      if (opties.soms) { try { const g = JSON.parse(localStorage.getItem('rommelbanner-v1') || '{}'), t = g && g.e && g.e[pagina]; if (t && Date.now() - t < 6e5 && Date.now() >= t) return; } catch (e) {} }
+      if (!el.style.height) { const w = el.clientWidth || 300, v = opties.vorm || (w >= 744 ? 'balk' : 'blok'); el.style.minHeight = (v === 'balk' ? 108 : v === 'hoog' ? 618 : v === 'lijst' ? 232 : 268) + 'px'; }
+      const ga = () => { if (window.RommelBanner) window.RommelBanner.toon(el, opties); else el.style.minHeight = ''; };
+      if (window.RommelBanner) return ga();
+      if (!bannerLaad) bannerLaad = new Promise(ok => { const s = document.createElement('script'); s.src = 'banners.js'; s.async = true; s.onload = ok; s.onerror = ok; document.head.appendChild(s); });
+      bannerLaad.then(ga);
+    },
+    // de feestdagen (feest.js, zie daar): f(stand) zodra bekend is welke feestdag het is (Nederlandse tijd), en opnieuw als het verandert.
+    // stand = { feest: 'sint', 'kerst', 'oud', 'nieuwjaar' of null, fase, jaar, dag, versiering, heb(id): kreeg je dit al? }.
+    // Zonder f: de stand nu (of null, als feest.js er nog niet is).
+    feest(f) {
+      if (window.RommelFeest) { if (typeof f === 'function') window.RommelFeest.klaar(f); return window.RommelFeest.nu(); }
+      if (typeof f === 'function') (window.__feestWacht = window.__feestWacht || []).push(f);
+      laadFeest(); return null;
+    },
   };
+  let bannerLaad = null;
+  // feest.js op elke pagina met dit blok (één keer; de werkplaats heeft geen scripts van de site)
+  function laadFeest() {
+    if (window.__feestLaad || window.RommelFeest || (document.body && document.body.getAttribute('data-pagina') === 'werkplaats')) return;
+    window.__feestLaad = 1; const s = document.createElement('script'); s.src = 'feest.js'; s.async = true; document.head.appendChild(s);
+  }
+  laadFeest();
   function tekenBlok(el) {
     el.hidden = false; el.innerHTML = '';
     el.classList.add('sb-blok');
@@ -147,74 +213,1062 @@
   st.textContent = '.sb-blok{background:var(--papier,#FBF6E9);color:var(--inkt,#1F2333);border-radius:8px;padding:.6rem .8rem;margin-top:.8rem;font-size:.92rem;line-height:1.4;text-align:left}.sb-blok p{margin:0 0 .4rem}.sb-blok p:last-child{margin:0}.sb-blok a{color:var(--rood-d,#9E2430);font-weight:700}.sb-mee{display:flex;gap:.4rem;flex-wrap:wrap}.sb-mee input{flex:1 1 8rem;min-width:0;font:inherit;padding:.4rem .6rem;border-radius:6px;border:2px solid var(--manila-d,#D9BE78);background:#fff}.sb-mee button{font:inherit;font-weight:700;border:0;border-radius:6px;padding:.4rem .8rem;background:var(--rood,#C8323C);color:#fff;cursor:pointer}.sb-blok small{display:block;color:var(--zacht,#5E5643);margin-top:.35rem;font-size:.78rem}';
   document.head.appendChild(st);
 
+  // ==== REGELS begin
+  // De regels voor het koppelen: hoe twee versies van een spel samengaan. Deze tekst staat letterlijk hetzelfde in het gedeelde
+  // scorebord-blok van de site en in de scoreserver (de controle van de gedeelde blokken kijkt dat na). Verander hem dus altijd op allebei.
+  //   b = de gezamenlijke basis (de laatste versie waar beide apparaten het over eens waren; mag ontbreken),
+  //   s = wat de server al had (dat kwam eerst binnen), i = wat er nu binnenkomt (dat kwam later).
+  // De soorten regels: samen (wat op een van de twee gehaald is, blijft), beste (hoogste of snelste), teller (wat er op elk apparaat bij
+  // kwam, telt op; zonder basis de hoogste), keuze (een instelling: de laatste verandering wint), lopend (iets dat nog bezig is: de laatste
+  // versie, nooit gemengd), eerste (dagpuzzels: de eerste uitslag van een dag telt) en geheel (één hele versie wint: die met de meeste
+  // voortgang). Nooit geld, muntjes, kaarten of spullen samenvoegen: dan zou je iets kunnen verdubbelen. Een nieuw spel? Zet het in SPEL.
+  const REGELS = (() => {
+    const isObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
+    const getal = (x, d = 0) => (typeof x === 'number' && isFinite(x) ? x : d);
+    const lijst = x => (Array.isArray(x) ? x : []);
+    const aantal = o => (isObj(o) ? Object.keys(o).length : 0);
+    const som = o => (isObj(o) ? Object.values(o).reduce((a, x) => a + getal(x), 0) : 0);
+    // hetzelfde, ook als de velden in een andere volgorde staan
+    const zelfde = (a, b) => { if (a === b) return true; if (typeof a !== typeof b || !a || !b || typeof a !== 'object') return false; if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, k) => zelfde(x, b[k])); if (Array.isArray(b)) return false; const ka = Object.keys(a).filter(k => a[k] !== undefined), kb = Object.keys(b).filter(k => b[k] !== undefined); return ka.length === kb.length && ka.every(k => zelfde(a[k], b[k])); };
+    const num = x => typeof x === 'number' && isFinite(x);
+    // ---------- de soorten regels, voor één waarde
+    const keuze = (b, s, i, c) => (!c.basis ? (i === undefined ? s : i) : zelfde(i, b) ? s : zelfde(s, b) ? i : i);
+    const lopend = keuze;
+    const eerste = (b, s, i) => (s === undefined ? i : s);
+    const max = (b, s, i) => (num(s) && num(i) ? Math.max(s, i) : num(i) ? i : num(s) ? s : i === undefined ? s : i);
+    // de snelste tijd: alleen getallen boven 0 tellen (0 betekent: nog geen tijd)
+    const snelste = (b, s, i) => { const g = [s, i].filter(x => num(x) && x > 0); return g.length ? Math.min(...g) : i === undefined ? s : i; };
+    const teller = (b, s, i, c) => (!num(s) || !num(i) ? max(b, s, i) : c.basis && num(b) && b <= s && b <= i ? s + i - b : Math.max(s, i));
+    // een saldo dat op en neer gaat (alleen met een basis: wat er op elk apparaat bij kwam en af ging); zonder basis: niets (dan geheel)
+    const saldo = (b, s, i, c) => (c.basis && num(b) && num(s) && num(i) ? s + i - b : undefined);
+    const of = (b, s, i) => (s ? s : i ? i : i === undefined ? s : i);
+    const samenLijst = (b, s, i, c) => (Array.isArray(s) && Array.isArray(i) ? [...new Set([...s, ...i])] : keuze(b, s, i, c));
+    // ---------- een object veld voor veld: per veld een regel (of een object met regels), '*' voor alle andere velden
+    function pas(regel, b, s, i, c) { return typeof regel === 'function' ? regel(b, s, i, c) : velden(regel, b, s, i, c); }
+    function velden(schema, b, s, i, c) {
+      if (!isObj(s) || !isObj(i)) return keuze(b, s, i, c);
+      const bb = isObj(b) ? b : {}, r = {};
+      for (const k of new Set([...Object.keys(s), ...Object.keys(i)])) {
+        const regel = k in schema ? schema[k] : '*' in schema ? schema['*'] : keuze;
+        const v = pas(regel, bb[k], s[k], i[k], c);
+        if (v !== undefined) r[k] = v;
+      }
+      return r;
+    }
+    const elk = regel => ({ '*': regel });
+    // ---------- hulpjes voor een paar spellen
+    // Rommelpoker: ontdekt staat als een rijtje bitjes in base64 (6 per teken, nieuwe dingen achteraan)
+    const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const bitjes = (b, s, i, c) => {
+      if (typeof s !== 'string' || typeof i !== 'string' || /[^A-Za-z0-9_-]/.test(s + i)) return keuze(b, s, i, c);
+      let r = ''; for (let k = 0; k < Math.max(s.length, i.length); k++) r += B64[Math.max(0, B64.indexOf(s[k] || 'A')) | Math.max(0, B64.indexOf(i[k] || 'A'))];
+      return r.replace(/A+$/, '');
+    };
+    // Rommelsteek: een patroon als rijtje 0 en 1 (een steekje gaat nooit weg)
+    const steekjes = (b, s, i, c) => (typeof s === 'string' && typeof i === 'string' && s.length === i.length && /^[01]+$/.test(s + i) ? Array.from(s, (x, k) => (x === '1' || i[k] === '1' ? '1' : '0')).join('') : keuze(b, s, i, c));
+    // Zoals in de reclame: de sterren van een spelletje als rijtje cijfers (0 tot 3), per level de meeste
+    const cijfers = (b, s, i, c) => {
+      if (typeof s !== 'string' || typeof i !== 'string' || /[^0-3]/.test(s + i)) return keuze(b, s, i, c);
+      let r = ''; for (let k = 0; k < Math.max(s.length, i.length); k++) r += String(Math.max(+(s[k] || 0), +(i[k] || 0)));
+      return r.replace(/0+$/, '');
+    };
+    // dezelfde dag op twee apparaten gespeeld: dan telt een teller voor die dag maar één keer
+    const dagTeller = (b, s, i, c, zelfdeNieuweDag) => { const t = teller(b, s, i, c); return num(t) && c.basis && num(b) && zelfdeNieuweDag ? Math.max(t - 1, getal(s), getal(i)) : t; };
+    const MEDAILLE = { goud: 3, zilver: 2, brons: 1 };
+    const VV_PRIJS = { wit: 0, krant: 25, kraan: 50, neon: 90, goud: 150, regenboog: 300, startvouw: 40, magneet: 70, dubbel: 140, ruitjes: 35, muziek: 60, kaart: 110, sterrenkaart: 200, lijntje: 0, vonkjes: 30, wolkjes: 45, sterretjes: 80, kleurspoor: 160 };
+    // Mengelmoes: dezelfde naam is dezelfde sticker (zoals norm() in het spel)
+    const mmNaam = x => String(x || '').normalize('NFKC').toLocaleLowerCase('nl').trim().replace(/\s+/g, ' ');
+    // de Vlaaienbakker: een getal boven 10^300 staat als tekst in groot[pad]; als 10-log (zoals vbLog in de scoreserver)
+    const vlog = (s, pad) => {
+      const x = pad.split('.').reduce((o, k) => (o == null ? undefined : o[k]), s), P = pad.startsWith('gilde.') ? 1e270 : 1e300;
+      const r = s && s.groot && /^\s*(\d+(?:\.\d+)?)(?:e([+-]?\d+))?\s*$/i.exec(String(s.groot[pad] || '')), g = r && parseFloat(r[1]) > 0 ? Math.log10(parseFloat(r[1])) + (r[2] ? parseInt(r[2], 10) : 0) : NaN;
+      if (!num(x)) return isFinite(g) ? g : 0;
+      if (isFinite(g) && x >= P / 1e20) return g;
+      return x > 0 ? Math.max(0, Math.log10(x)) : 0;
+    };
+    const rbHeb = x => (Array.isArray(x) ? getal(x[0]) + getal(x[1]) : 0);
+    // Op Gevoel: de laatste 10 pogingen van een opdracht ([tijdstip, score]) van twee apparaten samen, en de geest van de beste poging
+    const gvLaatste = (b, s, i, c) => { if (!Array.isArray(s) || !Array.isArray(i)) return keuze(b, s, i, c); const m = new Map(); for (const x of s.concat(i)) if (Array.isArray(x) && num(x[0])) m.set(x[0] + ':' + x[1], x); return [...m.values()].sort((p, q) => p[0] - q[0]).slice(-10); };
+    const gvGeest = (b, s, i) => (!isObj(s) ? i : !isObj(i) ? s : getal(i.s) > getal(s.s) ? i : s);
+    // Rommelkroon: per puzzel de beste keer (minder hints, dan sneller); per dag (en per week) liefst de keer die op de dag (of in de week)
+    // zelf was, dan de snelste. 'Op de dag zelf' blijft aan als het één keer aan stond.
+    const kroonBest = (b, s, i) => { if (!isObj(s) || !isObj(i)) return isObj(s) ? s : i; const hs = getal(s.hints, 99), hi = getal(i.hints, 99); return hi < hs || (hi === hs && getal(i.tijd, 1e12) < getal(s.tijd, 1e12)) ? i : s; };
+    // Casino Rommelroyaal: een rijtje tellers (zoals rondes, ingezet en terug), per plek een teller
+    // Helpdesk Hopeloos: de sterren van een gesprek als [bijna gelukt, snel, zonder rode vlag]; wat op een van de twee gehaald is, blijft
+    const hdSterren = (b, s, i, c) => (Array.isArray(s) && Array.isArray(i) ? [0, 1, 2].map(k => (s[k] || i[k] ? 1 : 0)) : keuze(b, s, i, c));
+    const tellers = (b, s, i, c) => (Array.isArray(s) && Array.isArray(i) ? Array.from({ length: Math.max(s.length, i.length) }, (x, k) => teller(lijst(b)[k], getal(s[k]), getal(i[k]), c)) : keuze(b, s, i, c));
+    const kroonDag = (b, s, i) => { if (!Array.isArray(s) || !Array.isArray(i)) return Array.isArray(s) ? s : i; const w = getal(i[2]) > getal(s[2]) || (getal(i[2]) === getal(s[2]) && getal(i[0], 1e12) < getal(s[0], 1e12)) ? i : s; const r = w.slice(); r[2] = Math.max(getal(s[2]), getal(i[2])); return r; };
+    // Rommelglas (2026-12-09): een opgelost ruitje als [tijd, hints]; per ruitje de beste keer (minder hints, dan sneller)
+    const glasBest = (b, s, i) => (!Array.isArray(s) ? i : !Array.isArray(i) ? s : getal(i[1], 99) < getal(s[1], 99) || (getal(i[1], 99) === getal(s[1], 99) && getal(i[0], 1e12) < getal(s[0], 1e12)) ? i : s);
+    // De woordspellen (2026-11-06): Rommelwoord (4 tot en met 8 letters), Cryptisch, Letterval en Klinkermijnen. Per spel (en per lengte) één
+    // teken per dag, dag 0 is 8 oktober 2026: '.' niet gespeeld, 1-9 gelukt, A-I gelukt in de moeilijke stand, 0 gelukt van vóór de nieuwe
+    // spellen (uit een lopende reeks), x en X niet gelukt. Per dag telt de eerste uitslag; een 0 maakt plaats voor een echte uitslag.
+    const woordDagen = (b, s, i, c) => {
+      if (typeof s !== 'string' || typeof i !== 'string' || /[^.0-9A-IxX]/.test(s + i)) return keuze(b, s, i, c);
+      let r = '';
+      for (let k = 0; k < Math.max(s.length, i.length); k++) { const x = s[k] || '.', y = i[k] || '.'; r += x === '.' ? y : y === '.' ? x : x === '0' && y !== '0' ? y : x; }
+      return r.replace(/\.+$/, '');
+    };
+    // Letterval: de hints die je per dag gebruikte, een cijfer per dag. Per dag de meeste: zo komen er door het koppelen nooit hints bij
+    // (het potje rekent het spel uit: 3, plus de dagen die je oploste, min alle gebruikte hints).
+    const hintDagen = (b, s, i, c) => {
+      if (typeof s !== 'string' || typeof i !== 'string' || /[^0-9]/.test(s + i)) return keuze(b, s, i, c);
+      let r = ''; for (let k = 0; k < Math.max(s.length, i.length); k++) r += String(Math.max(+(s[k] || 0), +(i[k] || 0)));
+      return r.replace(/0+$/, '');
+    };
+    // Het Grote Proefwerk (2026-12-07): de show van een dag als [punten, soort, rijtje, later]. Wat op de dag zelf gespeeld is, gaat voor op
+    // later (uit het archief); dan de uitslag met de meeste beantwoorde vragen (een show die nog liep, ging verder), dan de meeste punten.
+    const qzAntw = u => (Array.isArray(u) && typeof u[2] === 'string' ? (u[2].match(/[ghfGF]/g) || []).length : -1);
+    const qzDag = (b, s, i) => { if (!Array.isArray(s) || !Array.isArray(i)) return Array.isArray(s) ? s : i; if (!s[3] !== !i[3]) return s[3] ? i : s; const as = qzAntw(s), ai = qzAntw(i); if (as !== ai) return ai > as ? i : s; return getal(i[0]) > getal(s[0]) ? i : s; };
+    const woordMaat = x => { const t = typeof x === 'string' ? x : ''; return [(t.match(/[0-9A-I]/g) || []).length, (t.match(/[^.]/g) || []).length]; };
+    // een spel dat nog loopt, op een dag die al een uitslag heeft, is klaar; van de tijden per dag blijven de laatste 120 dagen
+    const woordNa = r => {
+      if (isObj(r.bezig) && typeof r.d === 'string' && (r.d[getal(r.bezig.dag, -1)] || '.') !== '.') r.bezig = null;
+      if (isObj(r.t)) { const d = Object.keys(r.t).sort((a, b) => a - b); for (const k of d.slice(0, Math.max(0, d.length - 120))) delete r.t[k]; }
+      return r;
+    };
+    // ---------- de maat: hoe verder, hoe hoger (dezelfde maat als 'Verder spelen' op de homepage); bij gelijke stand telt het volgende getal
+    const MAAT = {
+      // de Vlaaienbakker: opnieuw begonnen, oerdeeg, Oerknallen, hoe vaak je aan het gilde verkocht, alles wat je ooit bakte, deze ronde.
+      // Een verkoop aan het gilde zet deze ronde op 0: zonder de verkopen telde dat als achteruit, en zette de server de verkoop terug.
+      'vlaaienbakker-v1': s => { const o = isObj(s.oer) ? s.oer : {}, g = isObj(s.gilde) ? s.gilde : {}; return [getal(s.opnieuw), vlog(s, 'oer.ooit'), getal(o.n), getal(g.resets), Math.max(vlog(s, 'alles'), vlog(s, 'ooit'), vlog(s, 'totaal')), vlog(s, 'totaal')]; },
+      'vlaaienbakker-week-v1': s => [getal(s.week), getal(s.totaal)],
+      'rommelbeesten-v1': s => { const b = isObj(s.bezit) ? Object.values(s.bezit) : []; return [b.filter(x => rbHeb(x) > 0).length, b.reduce((a, x) => a + rbHeb(x), 0), getal((s.stats || {}).pakjes)]; },
+      'rommelkroon-v1': s => [aantal(s.opgelost), aantal(s.dag), aantal(s.bezig)],
+      'rommelrecht-v1': s => [Object.keys(isObj(s.gehaald) ? s.gehaald : {}).filter(k => !k.startsWith('dag-')).length, Object.values(isObj(s.manieren) ? s.manieren : {}).reduce((a, m) => a + lijst(m).length, 0), aantal(s.dag)],
+      'rommelarend-v1': s => [lijst(s.ontdekt).length, lijst(s.veren).length, Object.values(isObj(s.races) ? s.races : {}).reduce((a, r) => a + ((r && MEDAILLE[r.medaille]) || 0), 0)],
+      'rommelbel-v1': s => [som(s.sterren), getal(s.eindeloos), getal(s.open)],
+      'rommelritme-v1': s => [som(s.best), aantal(s.gehaald), som(s.pogingen)],
+      'rommelsteek-v1': s => [Object.keys(isObj(s.af) ? s.af : {}).filter(k => !/^dag/.test(k)).length, aantal(s.af), Object.values(isObj(s.werk) ? s.werk : {}).reduce((a, w) => a + (String(w).split('1').length - 1), 0)],
+      'rommelwheels-v1': s => { let st = 0, p = 0; for (const r of Object.values(isObj(s.levels) ? s.levels : {})) { if (!r) continue; st += (r.gehaald ? 1 : 0) + (r.alle ? 1 : 0) + (r.heel ? 1 : 0); p += getal(r.punten); } return [st, p, getal(s.gespeeld)]; },
+      'rommelhotel-v1': s => { const v = isObj(s.verhaal) ? s.verhaal : {}; return [aantal(v.opgelost), getal(v.stap), lijst(s.badges).length, getal(s.munten)]; },
+      'rommelpoker-record': s => [getal(s.verst), getal(s.beste)],
+      'rommelpoker-spel-v2': s => [getal(s.i), getal(s.score)],
+      'rommelwoord-stats-v1': s => [getal(s.gespeeld) || getal(s.played), getal(s.gewonnen) || getal(s.won)],
+      'rommelwoord-dag-v1': s => [getal(s.dag), s.klaar ? 1 : 0, lijst(s.pogingen).length],
+      'vouwvlieger-v1': s => [getal(s.sterren), getal(s.best), getal(s.gespeeld)],
+      'rommelrob-v1': s => [getal(s.totaal), getal(s.best)],
+      'productiefiets-v1': s => [getal(s.gespeeld), getal(s.bestMeter), getal(s.best)],
+      'steiger-v1': s => [som(s.sterren), som(s.scores)],
+      'mengelmoes-v1': s => [lijst(s.el).length],
+      'opgevoel-v1': s => [aantal(s.dagen), Object.values(isObj(s.records) ? s.records : {}).reduce((a, r) => a + getal(r && r.n), 0)],
+      'rubendeduiker-v1': s => [getal(s.hfd), getal(s.dag), aantal(s.boek)],
+      'huisopstelten-v1': s => [Object.values(isObj(s.k) ? s.k : {}).reduce((a, k) => a + (isObj(k) ? lijst(k.s).filter(Boolean).length : 0), 0), getal(s.besteDag), lijst(s.album).length],
+      'rommelland-v1': s => [getal(s.nieuw), getal(s.dag), aantal(s.doelen), getal(s.totaalGasten)],
+      'reclame-v1': s => { const d = isObj(s.dag) ? s.dag : {}; let n = 0; for (const v of Object.values(isObj(s.s) ? s.s : {})) for (const x of String(v)) n += Math.min(3, +x || 0); return [n, getal(d.n), getal(d.b)]; },
+      'rommelgroepjes-v1': s => { let o = 0, z = 0, g = 0; for (const v of Object.values(isObj(s.p) ? s.p : {})) { const x = String(v); g++; if (x[0] === 'w' || x[0] === 'a') { o++; if (x[1] === '0') z++; } } return [o, z, g]; },
+      'rommelcasino-v1': s => [getal(s.n), aantal(s.u), aantal(s.dag)],
+      'rommelwoord-extra-v1': s => Object.values(isObj(s.d) ? s.d : {}).map(woordMaat).reduce((a, m) => [a[0] + m[0], a[1] + m[1]], [0, 0]),
+      'cryptisch-v1': s => woordMaat(s.d),
+      'letterval-v1': s => woordMaat(s.d),
+      'klinkermijnen-v1': s => woordMaat(s.d),
+      'helpdesk-v1': s => { let st = 0, n = 0; for (const r of Object.values(isObj(s.lv) ? s.lv : {})) if (isObj(r)) { st += lijst(r.s).filter(Boolean).length; n += getal(r.n); } return [st, lijst(s.eind).length, lijst(s.grap).length, n]; },
+      // het Coulissenkoor: liedjes meegezongen, dan je opnames
+      'coulissenkoor-v1': s => [aantal(s.gezongen), aantal(s.liedjes)],
+      // de Rommelschuiver: opnieuw begonnen, munten ingegooid, dan je verzameling (voorwerpen en goud), dan de kasten die je opende
+      'rommelschuiver-v1': s => [getal(s.opnieuw), getal((s.st || {}).n), lijst(s.vz).length + lijst(s.goud).length, lijst(s.open).length],
+      // Het Grote Proefwerk: shows van de dag (op de dag zelf), de punten daarvan samen, dan alle shows
+      'rommelquiz-v1': s => { let n = 0, p = 0; for (const u of Object.values(isObj(s.d) ? s.d : {})) if (Array.isArray(u) && /[ghf]/.test(String(u[2])) && !u[3]) { n++; p += getal(u[0]); } return [n, p, getal(s.n)]; },
+      // Rommelglas: opgeloste ruitjes, dan puzzels van de dag, dan ruitjes waar je aan bezig bent
+      'rommelglas-v1': s => [aantal(s.op), aantal(s.dag), aantal(s.bezig)],
+      'rommelhoekje-speler': s => [s && s.naam ? 1 : 0],
+      // de feestdagen (2026-11-13): hoeveel dingen je kreeg, dan alle cijfers van de dagen samen
+      'rommelhoekje-feest-v1': s => [lijst(s.st).length, Object.values(isObj(s.d) ? s.d : {}).reduce((a, x) => a + String(x).split('').reduce((b, c) => b + (+c || 0), 0), 0)],
+    };
+    const maatVan = (sleutel, s) => { try { return MAAT[sleutel] && isObj(s) ? MAAT[sleutel](s).map(x => getal(x)) : []; } catch (e) { return []; } };
+    const vergelijk = (a, b) => { for (let k = 0; k < Math.max(a.length, b.length); k++) { const x = getal(a[k]), y = getal(b[k]); if (x !== y) return x > y ? 1 : -1; } return 0; };
+    // ---------- de regels per spel. geheel: één hele versie wint (met de maat); keuze: de velden die toch per instelling meegaan.
+    // velden: per veld een regel (wat er niet staat, is keuze); na: nog iets rechtzetten (geeft het null, dan wordt het toch geheel).
+    const SPEL = {
+      'vlaaienbakker-v1': { geheel: true, keuze: ['getal'] },
+      'vlaaienbakker-week-v1': { geheel: true },
+      'rommelbeesten-v1': { geheel: true, keuze: ['geluid'] },
+      'rommelhotel-v1': { geheel: true, keuze: ['look', 'geluid', 'zoom'] },
+      'rommelland-v1': { geheel: true },
+      'rubendeduiker-v1': { geheel: true, keuze: ['inst'] },
+      'rommelpoker-spel-v2': { geheel: true },
+      'rommelblok-v2': { geheel: true },
+      'rommelpoker-record': { velden: { verst: max, beste: max, win: elk(max), gezien: elk(bitjes), inst: keuze, voortgangTotaal: max,
+        tel: { h: elk(teller), standGewonnen: max, maxSteen: max, maxIjzer: max, verst: max, beste: max, '*': teller } } },
+      'rommelkroon-v1': {
+        velden: {
+          // per puzzel de beste keer, zoals de scoreserver het al deed; per dag liefst de keer op de dag zelf
+          opgelost: elk(kroonBest), dag: elk(kroonDag),
+          // (2026-11-03) de kroon van de week net als dag; Eindeloos (per maat en moeilijkheid) en Zen tellen op; Tegen de klok: het record en hoe vaak
+          week: elk(kroonDag), eind: elk(teller), eindTijd: elk(snelste), klok: { b: max, n: teller }, zen: teller,
+          // (voor later) per trucje de opgeloste oefeningen, je eigen puzzels (hooguit 30), gedeelde puzzels die je speelde (de beste keer),
+          // en je vrienden: { code: tijdstip }, een negatief tijdstip is weggehaald; de nieuwste verandering wint, dus weghalen gaat ook mee
+          school: elk(samenLijst), gemaakt: samenLijst, vreemd: elk(kroonBest), vrienden: elk((b, s, i) => (!num(s) ? i : !num(i) ? s : Math.abs(i) >= Math.abs(s) ? i : s)),
+          bezig: elk(lopend), auto: keuze, inst: keuze, laatste: keuze, uitleg: of, voortgangTotaal: max,
+        },
+        na: r => {
+          if (isObj(r.bezig)) for (const k of Object.keys(r.bezig)) if ((isObj(r.opgelost) && r.opgelost[k]) || (k[0] === 'd' && isObj(r.dag) && r.dag[k.slice(1)]) || (k[0] === 'w' && isObj(r.week) && r.week[k.slice(1)])) delete r.bezig[k];
+          if (Array.isArray(r.gemaakt)) r.gemaakt = r.gemaakt.slice(-30);
+          return r;
+        },
+      },
+      'rommelrecht-v1': { velden: { v: max, gehaald: elk(of), manieren: elk(samenLijst), dag: elk(samenLijst), voortgangTotaal: max } },
+      'rommelgroepjes-v1': { velden: { v: max, uitleg: of, laatst: max, voortgangTotaal: max,
+        // per dag: de eerste definitieve uitslag telt (w, a, v of x); is er nog geen, dan de langste poging
+        p: elk((b, s, i) => { if (typeof s !== 'string' || typeof i !== 'string') return s === undefined ? i : s; const ks = /^[wavx]/.test(s), ki = /^[wavx]/.test(i); return ks ? s : ki ? i : i.length >= s.length ? i : s; }) } },
+      'rommelwoord-dag-v1': { velden: {}, na: (r, b, s, i) => {
+        // zelfde dag: wie het eerst klaar was, anders de langste poging; een nieuwere dag wint van een oudere
+        if (getal(s.dag) !== getal(i.dag)) return getal(i.dag) > getal(s.dag) ? i : s;
+        if (s.klaar) return s; if (i.klaar) return i;
+        return lijst(i.pogingen).length >= lijst(s.pogingen).length ? i : s;
+      } },
+      'rommelwoord-stats-v1': { velden: { gespeeld: teller, gewonnen: teller, verdeling: (b, s, i, c) => (Array.isArray(s) && Array.isArray(i) ? Array.from({ length: Math.max(s.length, i.length) }, (x, k) => teller(lijst(b)[k], getal(s[k]), getal(i[k]), c)) : keuze(b, s, i, c)), besteReeks: max, laatsteWinst: max },
+        na: (r, b, s, i) => { r.reeks = getal(i.laatsteWinst, -9) > getal(s.laatsteWinst, -9) ? i.reeks : getal(s.laatsteWinst, -9) > getal(i.laatsteWinst, -9) ? s.reeks : Math.max(getal(s.reeks), getal(i.reeks)); if (num(r.besteReeks) && num(r.reeks)) r.besteReeks = Math.max(r.besteReeks, r.reeks); return r; } },
+      // Op Gevoel (2026-11-14 erbij): per opdracht de laatste 10 pogingen samen, de geest van de beste poging, de moeilijke stand
+      // (beste en hoe vaak), het logboek per dag (aantal, som en beste per opdracht, voor het profiel) en de uitdaging van de week
+      'opgevoel-v1': {
+        velden: { v: max, records: elk({ best: max, n: teller, som: teller, r: gvLaatste, g: gvGeest, mb: max, mn: teller }), dagen: elk(eerste), bezig: lopend, inst: keuze,
+          log: elk(elk({ n: teller, s: teller, b: max })), week: elk({ best: max, n: teller }),
+          stat: { dag: { n: teller, som: teller, best: max }, vrij: { n: teller, som: teller, best: max } }, reeks: (b, s, i) => s },
+        na: (r, b, s, i) => {
+          if (isObj(r.dagen)) { const d = Object.keys(r.dagen).sort(); for (const k of d.slice(0, Math.max(0, d.length - 120))) delete r.dagen[k]; }
+          if (isObj(r.log)) { const d = Object.keys(r.log).sort(); for (const k of d.slice(0, Math.max(0, d.length - 120))) delete r.log[k]; }
+          if (isObj(r.week)) { const d = Object.keys(r.week).sort(); for (const k of d.slice(0, Math.max(0, d.length - 26))) delete r.week[k]; }
+          const rs = isObj(s.reeks) ? s.reeks : {}, ri = isObj(i.reeks) ? i.reeks : {}, nieuw = String(ri.laatste || '') > String(rs.laatste || '') ? ri : String(rs.laatste || '') > String(ri.laatste || '') ? rs : getal(ri.lengte) >= getal(rs.lengte) ? ri : rs;
+          if (isObj(s.reeks) || isObj(i.reeks)) r.reeks = Object.assign({}, nieuw, { beste: Math.max(getal(rs.beste), getal(ri.beste), getal(nieuw.lengte)) });
+          if (isObj(r.bezig) && isObj(r.dagen) && r.dagen[r.bezig.dag]) r.bezig = null;
+          return r;
+        },
+      },
+      'reclame-v1': {
+        velden: { v: max, s: elk(cijfers), look: elk(keuze), voortgangTotaal: max, dag: (b, s, i) => s },
+        na: (r, b, s, i, c) => {
+          const x = isObj(s.dag) ? s.dag : null, y = isObj(i.dag) ? i.dag : null, z = isObj(b && b.dag) ? b.dag : {};
+          if (!x || !y) { r.dag = x || y || r.dag; return r; }
+          const nieuwer = getal(y.d) > getal(x.d), gelijk = getal(y.d) === getal(x.d);
+          r.dag = Object.assign({}, x, { d: Math.max(getal(x.d), getal(y.d)), s: nieuwer ? getal(y.s) : gelijk ? Math.max(getal(x.s), getal(y.s)) : getal(x.s), r: nieuwer ? getal(y.r) : gelijk ? Math.max(getal(x.r), getal(y.r)) : getal(x.r),
+            n: dagTeller(z.n, getal(x.n), getal(y.n), c, gelijk && getal(x.d) > getal(z.d)), b: Math.max(getal(x.b), getal(y.b), getal(x.r), getal(y.r)) });
+          return r;
+        },
+      },
+      'huisopstelten-v1': {
+        velden: { v: max, k: elk((b, s, i) => (isObj(s) && isObj(i) ? Object.assign({}, s, { s: [0, 1, 2].map(k => (lijst(s.s)[k] || lijst(i.s)[k] ? 1 : 0)), t: snelste(undefined, s.t, i.t), c: max(undefined, s.c, i.c) }) : isObj(s) ? s : i)),
+          album: samenLijst, besteDag: max, inst: keuze, voortgangTotaal: max, dag: (b, s, i) => s, dagen: (b, s, i) => s },
+        na: (r, b, s, i, c) => {
+          const x = isObj(s.dag) ? s.dag : null, y = isObj(i.dag) ? i.dag : null, z = isObj(b && b.dag) ? b.dag : {};
+          r.dag = x && y ? (getal(y.n) > getal(x.n) ? y : x) : x || y || null;
+          if (num(s.dagen) || num(i.dagen)) r.dagen = dagTeller(b && b.dagen, getal(s.dagen), getal(i.dagen), c, !!(x && y) && getal(x.n) === getal(y.n) && getal(x.n) > getal(z.n));
+          return r;
+        },
+      },
+      'rommelsteek-v1': { velden: { werk: elk(steekjes), af: elk(max), voortgangTotaal: max } },
+      // Het Grote Proefwerk: per dag de show van de dag (qzDag); de tellers van alle shows en per onderwerp ([goed, gespeeld]) tellen op.
+      // Een show van de dag die nog loopt, op een dag die al een uitslag heeft, is klaar.
+      'rommelquiz-v1': {
+        velden: { v: max, n: teller, best: max, dip: teller, hoog: max, fn: teller, st: elk(tellers), d: elk(qzDag), klas: keuze, inst: keuze, feest: keuze, bezig: lopend, dbezig: lopend },
+        na: r => { if (isObj(r.dbezig) && isObj(r.d)) { const u = r.d[r.dbezig.dag]; if (Array.isArray(u) && u[1] !== 'b') r.dbezig = null; } return r; },
+      },
+      // Rommelglas (2026-12-09): per ruitje de beste keer; per bestelling de volgorde van het raam samen (wat je eerst oploste, blijft voorop);
+      // de puzzel van de dag zoals bij Rommelkroon ([tijd, hints, op de dag zelf, spoor]: de uitslag van de dag zelf telt); de tips, brieven
+      // en uitleg die je zag samen; een ruitje waar je aan bezig bent de laatste versie; je instellingen als keuze. Geen geld of spullen, dus
+      // samenvoegen is veilig. Een opgelost ruitje (of een puzzel van de dag met een uitslag) is niet meer bezig.
+      'rommelglas-v1': {
+        velden: { v: max, ronde: max, op: elk(glasBest), volg: elk(samenLijst), dag: elk(kroonDag), bezig: elk(lopend), tips: elk(elk(of)), brieven: elk(of), brief: of, uitleg: of, inst: keuze, h: keuze, laatste: keuze, voortgangTotaal: max },
+        na: r => { if (isObj(r.bezig)) for (const k of Object.keys(r.bezig)) if ((isObj(r.op) && r.op[k]) || (k[0] === 'd' && isObj(r.dag) && r.dag[k.slice(1)])) delete r.bezig[k]; return r; },
+      },
+      'rommelwheels-v1': {
+        velden: { v: max, opbouw: max, gespeeld: teller, voortgangTotaal: max,
+          levels: elk({ gehaald: of, alle: of, heel: of, besteTijd: snelste, oudeTijd: snelste, punten: max, maxSterren: max }),
+          // zelfgemaakte levels, per level apart: nieuw op één apparaat blijft, weggehaald op één (en niet veranderd op het andere) is weg
+          eigen: (b, s, i, c) => {
+            if (!Array.isArray(s) || !Array.isArray(i)) return keuze(b, s, i, c);
+            const id = l => (isObj(l) ? String(l.id) : ''), B = new Map(lijst(b).map(l => [id(l), l])), S = new Map(s.map(l => [id(l), l])), I = new Map(i.map(l => [id(l), l])), r = [];
+            for (const k of new Set([...S.keys(), ...I.keys()])) {
+              const x = S.get(k), y = I.get(k), z = B.get(k);
+              if (x && y) r.push(c.basis ? keuze(z, x, y, c) : y);
+              else if (x) { if (!(c.basis && z && zelfde(x, z))) r.push(x); }
+              else if (!(c.basis && z && zelfde(y, z))) r.push(y);
+            }
+            return r.slice(0, 30);
+          } } },
+      'rommelarend-v1': { velden: { ontdekt: samenLijst, veren: samenLijst, gestart: of, voortgangTotaal: max,
+        races: elk((b, s, i) => (isObj(s) && isObj(i) ? Object.assign({}, s, { tijd: snelste(undefined, s.tijd, i.tijd), medaille: (MEDAILLE[i.medaille] || 0) > (MEDAILLE[s.medaille] || 0) ? i.medaille : s.medaille }) : isObj(s) ? s : i)) } },
+      'rommelbel-v1': { velden: { open: max, sterren: elk(max), scores: elk(max), eindeloos: max, gespeeld: teller, voortgangTotaal: max } },
+      'rommelritme-v1': { velden: { best: elk(max), pogingen: elk(teller), gehaald: elk(of), combo: elk(max), ritme: elk(max), voortgangTotaal: max } },
+      'vouwvlieger-v1': { velden: { best: max, sterren: teller, gespeeld: teller, spaar: saldo, skins: samenLijst, upg: samenLijst, sporen: samenLijst, rakelings: teller },
+        // sterren uitgeven op twee apparaten tegelijk: kocht je op allebei hetzelfde, dan krijg je één keer je sterren terug.
+        // Gaf je samen meer uit dan je had, dan voegen we niet samen (anders kreeg je iets gratis): dan wint de meeste voortgang.
+        na: (r, b, s, i, c) => {
+          if (!c.basis || !isObj(b) || !num(r.spaar)) return null;
+          const alles = x => [...lijst(x.skins), ...lijst(x.upg), ...lijst(x.sporen)];
+          const oud = new Set(alles(b)), beide = alles(s).filter(x => !oud.has(x) && alles(i).includes(x));
+          r.spaar = getal(r.spaar) + beide.reduce((a, x) => a + getal(VV_PRIJS[x]), 0);
+          return r.spaar >= 0 ? r : null;
+        } },
+      'rommelrob-v1': { velden: { best: max, bestSpam: max, totaal: teller, gespeeld: teller } },
+      'productiefiets-v1': { velden: { best: max, bestMeter: max, gespeeld: teller, koffie: teller } },
+      'steiger-v1': { velden: { sterren: elk(max), scores: elk(max) } },
+      'mengelmoes-v1': { velden: { v: max, stats: { pogingen: teller, mislukt: teller, gestart: snelste }, el: (b, s, i) => s, werk: (b, s, i) => s },
+        // je stickers op naam samen; de verwijzingen (recepten en het werkvlak) wijzen daarna naar de goede plek in de nieuwe lijst
+        na: (r, b, s, i, c) => {
+          const el = lijst(s.el).map(x => (Array.isArray(x) ? x.slice() : x)), plek = new Map(), naar = [];
+          el.forEach((x, k) => { if (Array.isArray(x)) plek.set(mmNaam(x[0]), k); });
+          lijst(i.el).forEach((x, k) => {
+            if (!Array.isArray(x)) { naar[k] = -1; return; }
+            const n = mmNaam(x[0]);
+            if (plek.has(n)) { const j = plek.get(n); naar[k] = j; if (x[4] && Array.isArray(el[j])) el[j][4] = 1; return; }
+            const y = x.slice(); y[2] = getal(y[2], -1) >= 0 ? getal(naar[y[2]], -1) : -1; y[3] = getal(y[3], -1) >= 0 ? getal(naar[y[3]], -1) : -1;
+            naar[k] = el.length; plek.set(n, el.length); el.push(y);
+          });
+          r.el = el;
+          // het werkvlak is iets dat bezig is: de laatste versie, met de verwijzingen goed gezet
+          const w = lopend(b && b.werk, s.werk, i.werk, c);
+          r.werk = w === i.werk && w !== s.werk ? lijst(w).map(x => (Array.isArray(x) && naar[x[0]] >= 0 ? [naar[x[0]], x[1], x[2]] : null)).filter(Boolean) : w;
+          return r;
+        } },
+      'rommelblok-v3': { velden: { v: max, inst: elk(keuze),
+        // je gedeelde werelden, per wereld; de sleutel van de eigenaar blijft bewaard
+        samen: (b, s, i, c) => {
+          if (!Array.isArray(s) || !Array.isArray(i)) return keuze(b, s, i, c);
+          const r = s.filter(isObj).map(x => Object.assign({}, x)), m = new Map(r.map(x => [x.i, x]));
+          for (const y of i.filter(isObj)) { const x = m.get(y.i); if (!x) { const z = Object.assign({}, y); r.push(z); m.set(y.i, z); } else if (!x.k && y.k) x.k = y.k; }
+          return r.slice(0, 10);
+        } } },
+      // Casino Rommelroyaal: de fiches (en wat erbij hoort: de kassa, het aantal rondes en een ronde die nog loopt) komen in zijn geheel van de
+      // versie met de meeste voortgang, nooit samengevoegd. Uitdagingen en de verzameling worden verdiend (niets is te koop): samen. De hand van
+      // de dag: de eerste uitslag telt. geld: net als de spellen die geheel zijn, vraagt een tweede apparaat waar je verder wilt spelen.
+      'rommelcasino-v1': { geld: true,
+        velden: { v: max, u: elk(of), kast: samenLijst, dag: elk(eerste), dagb: lopend, kies: elk(keuze), inst: keuze, st: elk(tellers), bijna: elk(tellers), tel: elk(max), voortgangTotaal: max },
+        na: (r, b, s, i) => { const w = vergelijk(maatVan('rommelcasino-v1', i), maatVan('rommelcasino-v1', s)) >= 0 ? i : s; for (const k of ['f', 'wg', 'kassa', 'n', 'bezig']) { if (k in w) r[k] = w[k]; else delete r[k]; } return r; } },
+      // de woordspellen (2026-11-06): per dag de eerste uitslag, de tijd per dag de eerste, een spel dat nog loopt de laatste versie
+      'rommelwoord-extra-v1': { velden: { v: max, d: elk(woordDagen), bezig: elk(lopend), inst: keuze },
+        na: r => { if (isObj(r.bezig) && isObj(r.d)) for (const k of Object.keys(r.bezig)) if (isObj(r.bezig[k]) && (String(r.d[k] || '')[getal(r.bezig[k].dag, -1)] || '.') !== '.') delete r.bezig[k]; return r; } },
+      'cryptisch-v1': { velden: { v: max, d: woordDagen, t: elk(eerste), bezig: lopend, inst: keuze }, na: woordNa },
+      'letterval-v1': { velden: { v: max, d: woordDagen, h: hintDagen, t: elk(eerste), bezig: lopend, inst: keuze }, na: woordNa },
+      'klinkermijnen-v1': { velden: { v: max, d: woordDagen, t: elk(eerste), bezig: lopend, inst: keuze }, na: woordNa },
+      // Helpdesk Hopeloos (2026-11-09): per gesprek de beste sterren, de minste beurten en hoe vaak gespeeld; eindes en grappige antwoorden
+      // samen; een gesprek dat nog loopt de laatste versie. Er is geen geld of spullen, dus samenvoegen is veilig.
+      'helpdesk-v1': { velden: { v: max, lv: elk({ s: hdSterren, b: snelste, n: teller }), eind: samenLijst, grap: samenLijst, bezig: lopend, inst: keuze, voortgangTotaal: max } },
+      // het Coulissenkoor: je opnames (link: [naam, tijd]; een nieuwe naam of weggooien gaat mee, hooguit de 30 nieuwste), de liedjes die je
+      // meezong (wat op een van de twee gelukt is, blijft), en per stem wie er zingt en je instellingen (de laatste keuze wint). Geen geld of spullen.
+      'coulissenkoor-v1': { velden: { v: max, koor: elk(keuze), inst: keuze, liedjes: elk(keuze), gezongen: elk(max), voortgangTotaal: max },
+        na: r => { if (isObj(r.liedjes)) { const k = Object.keys(r.liedjes).sort((x, y) => getal(lijst(r.liedjes[y])[1]) - getal(lijst(r.liedjes[x])[1])); for (const x of k.slice(30)) delete r.liedjes[x]; } return r; } },
+      // de feestdagen (2026-11-13): wat je met Sinterklaas, de kerst en oud en nieuw kreeg. Per seizoen per dag het hoogste cijfer (je schoen,
+      // een cadeautje uit je schoen, uitgepakt, een deurtje van de kerstkalender: een cijfer gaat alleen omhoog), en de dingen die je kreeg
+      // samen. Elk ding heeft een vaste naam (een dag, een deurtje of een verzamelstuk): met twee apparaten krijg je niets dubbel, en raak je niets kwijt.
+      // de Rommelschuiver (2026-11-15): munten, kaartjes, de spaarpot, de verzameling, de kasten en de verbeteringen hangen samen (alles koop je
+      // met munten of kaartjes), dus één hele versie wint: die met de meeste voortgang (de maat: munten ingegooid). Nooit samengevoegd; de andere
+      // versie gaat naar de tijdmachine. Hoe de munten in de kast liggen, staat alleen op het apparaat (rommelschuiver-machine, niet in SLEUTELS).
+      'rommelschuiver-v1': { geheel: true },
+      'rommelhoekje-feest-v1': { velden: { v: max, d: elk(cijfers), st: samenLijst } },
+      'rommelhoekje-eitjes': { velden: elk(samenLijst) },
+      'rommelhoekje-speler': { heel: true },
+      'gereedschap-v2': { heel: true },
+      'rommelhoekje-thema': { tekst: true },
+      'rommelblok-taal': { tekst: true },
+    };
+    const leesJ = t => { if (typeof t !== 'string') return undefined; try { return JSON.parse(t); } catch (e) { return undefined; } };
+    // Twee versies samenvoegen. bT, sT en iT zijn de opslag als tekst (bT mag null zijn: geen basis bekend).
+    // Geeft { data, wie }: wie is 'in' (de binnenkomende versie blijft), 'server' (wat de server had blijft) of 'samen' (iets nieuws).
+    function voeg(sleutel, bT, sT, iT) {
+      if (sT === iT || typeof sT !== 'string') return { data: iT, wie: 'in' };
+      if (typeof iT !== 'string') return { data: sT, wie: 'server' };
+      const spec = SPEL[sleutel] || { geheel: true }, c = { basis: typeof bT === 'string' };
+      const uit = r => { const t = typeof r === 'string' ? r : JSON.stringify(r); if (t === iT || zelfde(r, leesJ(iT))) return { data: iT, wie: 'in' }; if (t === sT || zelfde(r, leesJ(sT))) return { data: sT, wie: 'server' }; return { data: t, wie: 'samen' }; };
+      if (spec.tekst) return uit(keuze(bT === null ? undefined : bT, sT, iT, c));
+      const b = leesJ(bT), s = leesJ(sT), i = leesJ(iT);
+      if (spec.heel) return s === undefined || i === undefined ? { data: iT, wie: 'in' } : uit(keuze(b, s, i, c));
+      // kapotte opslag: dan wint de leesbare, en anders wat het laatst binnenkwam
+      if (!isObj(s) || !isObj(i)) return isObj(s) ? { data: sT, wie: 'server' } : { data: iT, wie: 'in' };
+      const geheel = () => {
+        const w = vergelijk(maatVan(sleutel, i), maatVan(sleutel, s)) >= 0 ? i : s;
+        if (!spec.keuze) return uit(w);
+        const r = Object.assign({}, w); for (const k of spec.keuze) { const v = keuze(isObj(b) ? b[k] : undefined, s[k], i[k], c); if (v === undefined) delete r[k]; else r[k] = v; }
+        return uit(r);
+      };
+      if (spec.geheel) return geheel();
+      let r; try { r = velden(spec.velden || {}, b, s, i, c); if (spec.na) r = spec.na(r, isObj(b) ? b : null, s, i, c); } catch (e) { r = null; }
+      return r === null || r === undefined ? geheel() : uit(r);
+    }
+    const soort = sleutel => { const s = SPEL[sleutel]; return !s || s.geheel ? 'geheel' : s.tekst || s.heel ? 'keuze' : 'samen'; };
+    return { voeg, soort, maat: (sleutel, t) => maatVan(sleutel, typeof t === 'string' ? leesJ(t) : t), vergelijk, MAAT, SPEL };
+  })();
+  // ==== REGELS eind
   // ================================================================ KOPPELEN: dezelfde voortgang op al je apparaten
   // Een koppelcode (een paar woorden en een getal) verbindt je apparaten. De server bewaart je voortgang alleen bij een versleutelde vorm van die code.
+  // De volgorde bepaalt de server (zijn eigen klok), niet de klok van een apparaat. Per spel onthoudt dit apparaat in staat[sleutel] de laatste
+  // versie waarover het het met de server eens was: h (de vingerafdruk, hash) en t (het versienummer van de server). Wat hier daarna verandert,
+  // gaat mee met die vingerafdruk (basisH). Heeft een ander apparaat de server intussen veranderd, dan is het een botsing, en beslist de server:
+  // per spel de meeste voortgang, en waar het eerlijk kan samengevoegd. De andere versie bewaart de server (Ruben kan hem terugzetten).
   const KKEY = 'rommelhoekje-koppel';
+  // hulp van Ruben (terugzetten, herstellen of een cadeautje): wat dit apparaat al kreeg, en wat het nog aan de server moet melden
+  const HKEY = 'rommelhoekje-hulp';
+  const leesH = () => { try { const h = JSON.parse(localStorage.getItem(HKEY) || 'null'); if (h && Array.isArray(h.gehad)) return { gehad: h.gehad, ontvangen: h.ontvangen || [], gezien: h.gezien || [] }; } catch (e) {} return { gehad: [], ontvangen: [], gezien: [] }; };
+  const schrijfH = H => { try { H.gehad = H.gehad.slice(-60); localStorage.setItem(HKEY, JSON.stringify(H)); } catch (e) {} };
+  // een cadeautje of een kleine verandering: een getal erbij, of een waarde zetten (bijvoorbeeld je naam)
+  function wijzig(oud, ops) {
+    let s = null; try { s = JSON.parse(oud || 'null'); } catch (e) {} if (!s || typeof s !== 'object') s = {};
+    for (const o of ops) {
+      const delen = String(o.pad || '').split('.'); if (!delen[0] || delen.some(d => d === '__proto__' || d === 'constructor' || d === 'prototype')) continue;
+      let p = s; for (const d of delen.slice(0, -1)) { if (!p[d] || typeof p[d] !== 'object') p[d] = {}; p = p[d]; }
+      const laatst = delen[delen.length - 1];
+      if ('erbij' in o) p[laatst] = (typeof p[laatst] === 'number' && isFinite(p[laatst]) ? p[laatst] : 0) + Number(o.erbij || 0); else p[laatst] = o.zet;
+    }
+    return JSON.stringify(s);
+  }
   // ---------- betrouwbaarheid: verzoeken met een tijdslimiet, zodat een trage server niets laat hangen
   const metTijd = (u, opties, ms) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms || 12000); return fetch(u, Object.assign({}, opties || {}, { signal: c.signal })).finally(() => clearTimeout(t)); };
-  const SLEUTELS = ['vlaaienbakker-v1', 'rommelwoord-stats-v1', 'rommelwoord-dag-v1', 'rommelpoker-record', 'rommelpoker-spel-v2', 'rommelbeesten-v1', 'rommelhotel-v1', 'rommelland-v1', 'rommelblok-v2', 'rommelblok-v3', 'rommelblok-taal', 'vouwvlieger-v1', 'rommelritme-v1', 'rommelkroon-v1', 'rommelarend-v1', 'rommelrob-v1', 'rommelbel-v1', 'rommelsteek-v1', 'productiefiets-v1', 'steiger-v1', 'rommelwheels-v1', 'mengelmoes-v1', 'opgevoel-v1', 'rommelrecht-v1', 'rommelhoekje-thema', 'vlaaienbakker-week-v1', 'rommelhoekje-speler', 'rommelhoekje-eitjes', 'gereedschap-v2'];
+  const SLEUTELS = ['vlaaienbakker-v1', 'rommelwoord-stats-v1', 'rommelwoord-dag-v1', 'rommelpoker-record', 'rommelpoker-spel-v2', 'rommelbeesten-v1', 'rommelhotel-v1', 'rommelland-v1', 'rommelblok-v2', 'rommelblok-v3', 'rommelblok-taal', 'vouwvlieger-v1', 'rommelritme-v1', 'rommelkroon-v1', 'rommelarend-v1', 'rommelrob-v1', 'rommelbel-v1', 'rommelsteek-v1', 'productiefiets-v1', 'steiger-v1', 'rommelwheels-v1', 'mengelmoes-v1', 'opgevoel-v1', 'rommelrecht-v1', 'rubendeduiker-v1', 'huisopstelten-v1', 'reclame-v1', 'rommelgroepjes-v1', 'rommelcasino-v1', 'rommelwoord-extra-v1', 'cryptisch-v1', 'letterval-v1', 'klinkermijnen-v1', 'helpdesk-v1', 'coulissenkoor-v1', 'rommelschuiver-v1', 'rommelquiz-v1', 'rommelglas-v1', 'rommelhoekje-thema', 'vlaaienbakker-week-v1', 'rommelhoekje-speler', 'rommelhoekje-eitjes', 'gereedschap-v2', 'rommelhoekje-feest-v1'];
   const MAX = 380000;
   const leesK = () => { try { return JSON.parse(localStorage.getItem(KKEY) || 'null'); } catch (e) { return null; } };
   const schrijfK = K => { try { if (K) localStorage.setItem(KKEY, JSON.stringify(K)); else localStorage.removeItem(KKEY); } catch (e) {} };
   const hash = t => { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + ':' + t.length; };
   const pagina = (location.pathname.split('/').pop() || 'index.html').replace(/\.html$/, '');
-  const vanDezePagina = k => pagina && pagina !== 'index' && k.startsWith(pagina);
+  const EIGEN = { rob: 'rommelrob', steigerstress: 'steiger' };   // pagina's die anders heten dan hun opslag
+  const vanDezePagina = k => pagina && pagina !== 'index' && k.startsWith(EIGEN[pagina] || pagina);
   let bezigK = false, eersteK = true;
   const APPARAAT = (() => { try { let a = localStorage.getItem('rommel-apparaat'); if (!a) { a = Array.from(crypto.getRandomValues(new Uint8Array(12)), x => x.toString(16).padStart(2, '0')).join(''); localStorage.setItem('rommel-apparaat', a); } return a; } catch (e) { return ''; } })();
-  async function koppelSync(stil) {
-    const K = leesK(); if (!K || !K.code || bezigK) return null;
-    const inst = await klaar; const url = (inst.scoreUrl || '').replace(/\/+$/, ''); if (!url) return null;
-    bezigK = true;
-    try {
-      K.staat = K.staat || {}; const items = {}, bekend = {};
+  // het oude koppelen (v2): voor een scoreserver die het nieuwe nog niet kent
+  async function koppelSync2(stil, opties, K0, url) {
+    {
+      // de eerste keer met deze versie van de site (overgang): alles meesturen, zodat de server per spel kan kijken of het klopt
+      const staat0 = K0.staat || {}, overgang = K0.v !== 2, dag = new Date().toDateString(), groot = Object.assign({}, K0.groot || {});
+      const items = {}, bekend = {}, bekendH = {}, verstuurd = {}, teGroot = {};
       for (const k of SLEUTELS) {
         let v = null; try { v = localStorage.getItem(k); } catch (e) {}
-        const st = K.staat[k];
-        if (v !== null) { const h = hash(v); if (!st || st.h !== h) { K.staat[k] = { h, t: Date.now() }; if (v.length <= MAX) items[k] = { t: K.staat[k].t, data: v }; } }
-        bekend[k] = K.staat[k] ? K.staat[k].t : 0;
+        const st = staat0[k];
+        if (st) { bekend[k] = st.t || 0; if (st.h) bekendH[k] = st.h; }
+        if (v === null || (st && st.h === hash(v) && !overgang)) continue;
+        // te groot om te versturen: blijft op dit apparaat, en Ruben ziet het (hooguit één keer per dag per spel)
+        if (v.length > MAX) { if (groot[k] !== dag) { teGroot[k] = v.length; groot[k] = dag; } continue; }
+        items[k] = { t: Date.now(), data: v, basis: st ? st.t || 0 : 0, basisH: st && st.h ? st.h : '' };
+        if (K0.hulpUit && K0.hulpUit[k]) items[k].hulp = K0.hulpUit[k];
+        verstuurd[k] = v;
       }
-      const r = await metTijd(url + '/sync', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ code: K.code, items, bekend, apparaat: APPARAAT }) });
+      const H0 = leesH();
+      const r = await metTijd(url + '/sync', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ v: 2, code: K0.code, items, bekend, bekendH, apparaat: APPARAAT, hulpKan: 1, ontvangen: H0.ontvangen, gezien: H0.gezien, teGroot, koppelen: opties.koppelen ? 1 : 0 }) });
       const j = await r.json(); if (!j.ok) return null;
-      const herstel = {}; let nieuwHier = false, geweigerdHier = '', vervangenHier = false;
+      // opnieuw lezen: een ander tabblad kan intussen ook iets hebben bijgewerkt
+      const K = leesK(); if (!K || K.code !== K0.code) return null;
+      K.staat = K.staat || {}; K.groot = groot;
+      const H = leesH(); H.ontvangen = H.ontvangen.filter(n => !H0.ontvangen.includes(n)); H.gezien = H.gezien.filter(n => !H0.gezien.includes(n));
+      const lees = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+      const naamOpnieuw = () => { try { speler = JSON.parse(localStorage.getItem(SKEY) || 'null'); } catch (e) {} document.dispatchEvent(new CustomEvent('scorebord-naam')); };
+      // wat de server van dit apparaat aannam: dat is nu de gezamenlijke versie
+      for (const [k, t] of Object.entries(j.gezet || {})) if (k in verstuurd && !(j.vervangen && j.vervangen[k])) { K.staat[k] = { h: hash(verstuurd[k]), t }; if (K.hulpUit && items[k].hulp) delete K.hulpUit[k]; }
+      if (K.hulpUit && !Object.keys(K.hulpUit).length) delete K.hulpUit;
+      for (const [k, t] of Object.entries(j.gelijk || {})) if (K.staat[k] && K.staat[k].h === bekendH[k]) K.staat[k].t = t;
+      const herstel = {}, herstelStaat = {}; let nieuwHier = false, geweigerdHier = '', vervangenHier = false, samenHier = false, hulpHier = false;
       for (const [k, it] of Object.entries(j.items || {})) {
-        const weg = j.geweigerd && j.geweigerd[k], verv = j.vervangen && j.vervangen[k];
-        if (verv && !weg) { K.staat[k] = { h: hash(it.data), t: it.t }; if (vanDezePagina(k)) { herstel[k] = it.data; nieuwHier = true; vervangenHier = true; } else { try { localStorage.setItem(k, it.data); } catch (e) {} } continue; }
-        if (weg) { K.staat[k] = { h: hash(it.data), t: it.t }; if (vanDezePagina(k)) { herstel[k] = it.data; nieuwHier = true; geweigerdHier = weg; } else { try { localStorage.setItem(k, it.data); } catch (e) {} } continue; }
-        if (!SLEUTELS.includes(k) || (K.staat[k] && K.staat[k].t >= it.t)) continue;
-        K.staat[k] = { h: hash(it.data), t: it.t };
-        if (vanDezePagina(k)) { herstel[k] = it.data; nieuwHier = true; } else { try { localStorage.setItem(k, it.data); } catch (e) {} }
+        if (!SLEUTELS.includes(k) || !it || typeof it.data !== 'string') continue;
+        const hier = lees(k), st = K.staat[k], weg = j.geweigerd && j.geweigerd[k], verv = j.vervangen && j.vervangen[k];
+        if (hier === it.data) { K.staat[k] = { h: hash(it.data), t: it.t }; continue; }
+        // Mag de versie van de server hier neergezet worden? Alleen als hier intussen niet verder gespeeld is.
+        // Anders lost de server het de volgende keer op (een botsing: de meeste voortgang wint, de andere versie blijft bewaard).
+        let mag;
+        if (k in verstuurd) mag = !!(weg || verv) && hier === verstuurd[k];
+        else if (hier === null) mag = !st || it.t > (st.t || 0);
+        else mag = !!st && st.h === hash(hier);
+        if (!mag) continue;
+        const nieuw = { h: hash(it.data), t: it.t };
+        if (vanDezePagina(k)) { herstel[k] = it.data; herstelStaat[k] = nieuw; nieuwHier = true; if (weg) geweigerdHier = weg; else if (verv === 'samen') samenHier = true; else if (verv) vervangenHier = true; }
+        else { try { localStorage.setItem(k, it.data); } catch (e) {} K.staat[k] = nieuw; if (k === SKEY) naamOpnieuw(); }
       }
-      K.laatst = Date.now(); schrijfK(K);
-      // nieuwe voortgang voor het spel dat nu open is: bij het openen meteen herladen, later alleen met een knop (anders gaan twee apparaten om de beurt herladen)
+      // hulp van Ruben: neerzetten, en altijd laten zien wat hij deed (zie toonHulp); er verandert nooit iets zonder bericht
+      const berichten = [];
+      for (const h of Array.isArray(j.hulp) ? j.hulp : []) {
+        if (!h || !h.nr || !/^[a-z0-9-]{3,40}$/.test(h.sleutel || '') || !['zet', 'wijzig', 'wis'].includes(h.soort)) continue;
+        if (H.gehad.includes(h.nr)) { if (!H.ontvangen.includes(h.nr)) H.ontvangen.push(h.nr); continue; }
+        let nieuw = null, ops = null; const oud = h.sleutel in herstel ? herstel[h.sleutel] : lees(h.sleutel);
+        try { if (h.soort === 'zet') nieuw = String(h.data); else if (h.soort === 'wijzig') { ops = JSON.parse(h.data); nieuw = wijzig(oud, ops); } } catch (e) { continue; }
+        if (vanDezePagina(h.sleutel)) { herstel[h.sleutel] = nieuw; delete herstelStaat[h.sleutel]; nieuwHier = true; hulpHier = true; }
+        else { try { if (nieuw === null) localStorage.removeItem(h.sleutel); else localStorage.setItem(h.sleutel, nieuw); } catch (e) {} }
+        if (h.sleutel === SKEY) naamOpnieuw();
+        if (nieuw === null) delete K.staat[h.sleutel]; else { K.staat[h.sleutel] = { h: 'hulp:' + h.nr, t: 0 }; (K.hulpUit = K.hulpUit || {})[h.sleutel] = h.nr; }
+        H.gehad.push(h.nr); H.ontvangen.push(h.nr);
+        berichten.push({ nr: h.nr, cadeau: !!(ops && ops.length && ops.every(o => 'erbij' in o && o.erbij > 0)), titel: String(h.titel || '').slice(0, 60), bericht: String(h.bericht || '').slice(0, 300) });
+      }
+      schrijfH(H);
+      K.laatst = Date.now(); if (overgang) K.v = 2; schrijfK(K);
+      if (berichten.length && !hulpHier) { toonHulp(berichten); setTimeout(() => koppelSync(true), 1500); }
+      // nieuwe voortgang voor het spel dat nu open is: neerzetten bij het herladen (bovenaan dit blok, vóór het spel zijn opslag leest)
       if (nieuwHier) {
-        try { sessionStorage.setItem('koppel-herstel', JSON.stringify(herstel)); } catch (e) {}
-        if (geweigerdHier) { try { sessionStorage.setItem('koppel-geweigerd', geweigerdHier); } catch (e) {} location.reload(); return j; }
-        if (vervangenHier) { try { sessionStorage.setItem('koppel-vervangen', '1'); } catch (e) {} location.reload(); return j; }
-        if (eersteK && !stil) { location.reload(); return j; }
-        toonKoppelMelding('Op een ander apparaat is verder gespeeld.', 'Haal die voortgang op', () => location.reload());
+        const bewaar = soort => { try { sessionStorage.setItem('koppel-herstel', JSON.stringify(herstel)); sessionStorage.setItem('koppel-herstel-v', JSON.stringify({ code: K.code, staat: herstelStaat })); if (soort) sessionStorage.setItem(soort[0], soort[1]); } catch (e) {} location.reload(); };
+        if (hulpHier) { bewaar(['koppel-hulp', JSON.stringify(berichten)]); return j; }
+        if (geweigerdHier) { bewaar(['koppel-geweigerd', geweigerdHier]); return j; }
+        // een botsing waarbij het andere apparaat verder was: meteen die voortgang ophalen, anders speel je door op een versie die het niet wordt
+        if (vervangenHier) { bewaar(['koppel-vervangen', '1']); return j; }
+        if ((eersteK && !stil) || opties.herlaad) { bewaar(samenHier ? ['koppel-samen', '1'] : null); return j; }
+        // later tijdens het spelen alleen een knop (anders gaan twee apparaten om de beurt herladen); de knop haalt eerst het nieuwste op
+        const haal = async () => { const x = await koppelSync(true, { herlaad: true }); if (!x && bezigK) setTimeout(haal, 1500); };
+        toonKoppelMelding(samenHier ? 'Wat je op je andere apparaat deed, is erbij gezet.' : 'Op een ander apparaat is verder gespeeld.', 'Haal die voortgang op', haal);
       }
       return j;
+    }
+  }
+  // ================================================================ KOPPELEN 2.0 (v3): alleen wat er veranderde, ingepakt, met generaties
+  // Kent de server het nieuwe koppelen (/status zegt koppel: 3), dan gaat het zo; anders zoals hierboven (v2).
+  // Per spel bewaart dit apparaat in IndexedDB (rommelhoekje, basis) de laatste versie waarover het het met de server eens was. Daarvan
+  // gaat alleen het verschil mee. Bij een botsing vraagt de server om de hele opslag en die basis, en voegen de REGELS samen.
+  // Opnieuw beginnen (Scorebord.opnieuw) of een opslag weghalen is een nieuwe versie (een nieuwe generatie): een ander apparaat met de
+  // oude stand kan die dan niet meer terugzetten. De spellen zelf lezen en schrijven gewoon localStorage, net als altijd.
+  // BV: het versienummer van dit blok (verhoog het bij een nieuwe versie van het koppelen, net als BLOK_NU in de scoreserver)
+  const GROOT = 300000, MAX3 = 5e6, KV = 'rommelhoekje-koppel-v', BV = 19;
+  const IDB = (() => {
+    let db = null;
+    const open = () => db || (db = new Promise(ok => { try { const r = indexedDB.open('rommelhoekje', 1); r.onupgradeneeded = () => { for (const n of ['basis', 'uit']) if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n); }; r.onsuccess = () => ok(r.result); r.onerror = r.onblocked = () => ok(null); } catch (e) { ok(null); } }));
+    const doe = async (modus, f, tabel) => { const d = await open(); if (!d) return null; return new Promise(ok => { try { const t = d.transaction(tabel || 'basis', modus), uit = f(t.objectStore(tabel || 'basis')); t.oncomplete = () => ok(uit ? uit.result : true); t.onerror = t.onabort = () => ok(null); } catch (e) { ok(null); } }); };
+    return {
+      async alle() { const d = await open(); const m = new Map(); if (!d) return m; await new Promise(ok => { try { const t = d.transaction('basis', 'readonly'), s = t.objectStore('basis'), k = s.getAllKeys(), v = s.getAll(); t.oncomplete = () => { k.result.forEach((x, i) => m.set(x, v.result[i])); ok(); }; t.onerror = t.onabort = () => ok(); } catch (e) { ok(); } }); return m; },
+      zet: (k, v) => doe('readwrite', s => s.put(v, k)),
+      weg: k => doe('readwrite', s => s.delete(k)),
+      leeg: () => Promise.all([doe('readwrite', s => s.clear()), doe('readwrite', s => s.clear(), 'uit')]),
+      // de wachtrij voor de service worker: wat zonder internet niet verstuurd kon worden (zie wachtrij)
+      uitZet: (k, v) => doe('readwrite', s => s.put(v, k), 'uit'),
+      uitWeg: k => doe('readwrite', s => s.delete(k), 'uit'),
+    };
+  })();
+  let basisGeheugen = new Map(), basisGeladen = false;   // een kopie in het geheugen (één keer per pagina uit IndexedDB gelezen), ook voor het laatste verschil bij het sluiten
+  const zetBasis = (k, v) => { basisGeheugen.set(k, v); return IDB.zet(k, v); };
+  // inpakken en uitpakken (deflate-raw); kan de browser dat niet, dan gaat het gewoon onverpakt
+  const kanInpakken = (() => { try { new CompressionStream('deflate-raw'); return true; } catch (e) { return false; } })();
+  const inpak = async t => new Uint8Array(await new Response(new Blob([t]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+  const uitpak = async b => new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  const naarB64 = u => { let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); };
+  const vanB64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  // het verschil tussen twee teksten: [plek, hoeveel tekens eruit, wat erin]
+  const verschil = (a, b) => { const m = Math.min(a.length, b.length); let p = 0; while (p < m && a.charCodeAt(p) === b.charCodeAt(p)) p++; let e = 0; while (e < m - p && a.charCodeAt(a.length - 1 - e) === b.charCodeAt(b.length - 1 - e)) e++; return [p, a.length - p - e, b.slice(p, b.length - e)]; };
+  // kent de server het nieuwe koppelen? (een uur onthouden; gaat er iets mis, dan meteen opnieuw kijken)
+  async function serverV3(inst) {
+    try { const c = JSON.parse(localStorage.getItem(KV) || 'null'); if (c && Date.now() - c.t < 3600e3 && c.u === adres(inst) && 'qr' in c) return c.v === 3; } catch (e) {}
+    let v = 2, tm = 0, qr = 0, pk = ''; try { const r = await metTijd(adres(inst) + '/status', { cache: 'no-store' }, 8000); const j = await r.json(); if (j && j.koppel >= 3) v = 3; if (j && j.tijdmachine) tm = 1; if (j && j.qr) qr = 1; if (j && typeof j.passkey === 'string') pk = j.passkey; } catch (e) { return false; }
+    try { localStorage.setItem(KV, JSON.stringify({ v, tm, qr, pk, t: Date.now(), u: adres(inst) })); } catch (e) {}
+    return v === 3;
+  }
+  const vergeetV3 = () => { try { localStorage.removeItem(KV); } catch (e) {} };
+  // opnieuw beginnen in een spel: roep dit aan vlak vóór het spel zijn nieuwe, lege stand bewaart (of zijn opslag weghaalt).
+  // We onthouden hoe de opslag er op dat moment uitzag: schrijft het spel daarna niets nieuws (bijvoorbeeld in een test), dan telt het niet.
+  const nuH = k => { try { const v = localStorage.getItem(k); return v === null ? '' : hash(v); } catch (e) { return ''; } };
+  function opnieuw(sleutel) { const K = leesK(); if (!K || !K.code || !SLEUTELS.includes(sleutel)) return; (K.opnieuw = K.opnieuw || {})[sleutel] = nuH(sleutel); schrijfK(K); }
+  const isOpnieuw = (K, k, v) => !!(K.opnieuw && k in K.opnieuw && K.opnieuw[k] !== (v === null ? '' : hash(v)));
+  // per spel: wat er naar de server gaat (of null als er niets veranderde)
+  async function item3(k, v, st, b, K, groot, dag) {
+    const nieuw = isOpnieuw(K, k, v);
+    if (v === null) return st && st.h && st.h !== 'weg' && !String(st.h).startsWith('hulp:') ? { t: st.t || 0, h: st.h, weg: 1, nieuw: nieuw ? 1 : undefined } : null;
+    const hv = hash(v);
+    if (st && st.h === hv && !nieuw) return null;
+    if (v.length > MAX3) { if (groot[k] !== dag) { groot[k] = dag; return { teGroot: v.length }; } return null; }
+    const it = { t: st ? st.t || 0 : 0, h: st && st.h ? st.h : '', nh: hv };
+    if (nieuw) it.nieuw = 1;
+    if (K.hulpUit && K.hulpUit[k]) it.hulp = K.hulpUit[k];
+    if (v.length > GROOT && kanInpakken) { const z = naarB64(await inpak(v)); if (z.length > 2.6e6) { if (groot[k] !== dag) { groot[k] = dag; return { teGroot: v.length }; } return null; } it.z = z; return it; }
+    if (b && typeof b.data === 'string' && st && b.h === st.h && !nieuw) { const d = verschil(b.data, v); if (d[2].length < v.length * 0.7) { it.d = d; return it; } }
+    it.data = v; return it;
+  }
+  async function koppelSync3(stil, opties, K0, url) {
+    const staat0 = K0.staat || {}, dag = new Date().toDateString(), groot = Object.assign({}, K0.groot || {});
+    if (!basisGeladen) { basisGeheugen = await IDB.alle(); basisGeladen = true; }
+    const basis = basisGeheugen;
+    const items = {}, kent = {}, kentH = {}, verstuurd = {}, teGroot = {};
+    for (const k of SLEUTELS) {
+      let v = null; try { v = localStorage.getItem(k); } catch (e) {}
+      const st = staat0[k];
+      if (st) { kent[k] = st.t || 0; if (st.h) kentH[k] = st.h; }
+      const it = await item3(k, v, st, basis.get(k), K0, groot, dag);
+      if (!it) continue;
+      if (it.teGroot) { teGroot[k] = it.teGroot; continue; }
+      items[k] = it; verstuurd[k] = v;
+    }
+    const H0 = leesH();
+    const stuurOp = async lijf => {
+      const tekst = JSON.stringify(lijf), z = kanInpakken && tekst.length > 600;
+      const r = await metTijd(url + '/sync' + (z ? '?z=1' : ''), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: z ? new Blob([await inpak(tekst)]) : tekst }, 20000);
+      const j = await r.json().catch(() => null);
+      // een oude scoreserver (die geen v: 3 terugzegt): opnieuw kijken welke versie hij is; even te druk of in onderhoud: gewoon later nog eens
+      if (r.ok && j && j.ok && j.v !== 3) vergeetV3();
+      return r.ok && j && j.ok && j.v === 3 ? j : null;
+    };
+    const lijf = { v: 3, code: K0.code, items, kent, kentH, apparaat: APPARAAT, hulpKan: 1, ontvangen: H0.ontvangen, gezien: H0.gezien, teGroot, koppelen: opties.koppelen ? 1 : 0, live: LIVE.kan ? 1 : 0, bel: LIVE.open(K0.code) ? 0 : 1, bv: BV };
+    let j = await stuurOp(lijf); if (!j) return null;
+    // de server wil van een paar spellen de hele opslag en de basis (een botsing, of een verschil dat niet meer klopte): meteen nog eens
+    if (Array.isArray(j.stuur) && j.stuur.length) {
+      const nog = {};
+      for (const k of j.stuur) { if (!items[k]) continue; const v = verstuurd[k], b = basis.get(k), it = Object.assign({}, items[k]); delete it.d; if (typeof v === 'string' && !it.z) it.data = v; if (b && typeof b.data === 'string' && staat0[k] && b.h === staat0[k].h) it.basis = b.data; nog[k] = it; }
+      const j2 = Object.keys(nog).length ? await stuurOp(Object.assign({}, lijf, { items: nog, ontvangen: [], gezien: [], teGroot: {} })) : null;
+      if (j2) { for (const s of ['gezet', 'vervangen', 'geweigerd', 'gelijk']) j[s] = Object.assign({}, j[s] || {}, j2[s] || {}); j.items = Object.assign({}, j.items || {}, j2.items || {}); j.hulp = j2.hulp || j.hulp; }
+      for (const k of j.stuur) if (!(j.gezet && j.gezet[k]) && !(j.vervangen && j.vervangen[k])) { delete verstuurd[k]; }
+    }
+    // opnieuw lezen: een ander tabblad kan intussen ook iets hebben bijgewerkt
+    const K = leesK(); if (!K || K.code !== K0.code) return null;
+    K.staat = K.staat || {}; K.groot = groot;
+    const H = leesH(); H.ontvangen = H.ontvangen.filter(n => !H0.ontvangen.includes(n)); H.gezien = H.gezien.filter(n => !H0.gezien.includes(n));
+    const lees = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+    const naamOpnieuw = () => { try { speler = JSON.parse(localStorage.getItem(SKEY) || 'null'); } catch (e) {} document.dispatchEvent(new CustomEvent('scorebord-naam')); };
+    const wacht = [];
+    // wat de server van dit apparaat aannam: dat is nu de gezamenlijke versie
+    for (const [k, g] of Object.entries(j.gezet || {})) if (k in verstuurd && !(j.vervangen && j.vervangen[k]) && g && g.h) {
+      K.staat[k] = { t: g.t, h: g.h }; wacht.push(zetBasis(k, { t: g.t, h: g.h, data: verstuurd[k] }));
+      if (K.opnieuw && items[k] && items[k].nieuw) delete K.opnieuw[k];
+      if (K.hulpUit && items[k] && items[k].hulp) delete K.hulpUit[k];
+    }
+    if (K.hulpUit && !Object.keys(K.hulpUit).length) delete K.hulpUit;
+    // een opnieuw-beginnen waarna het spel niets nieuws schreef, telt niet
+    if (K.opnieuw) for (const k of Object.keys(K.opnieuw)) if (!(items[k] && items[k].nieuw) && K.opnieuw[k] === nuH(k)) delete K.opnieuw[k];
+    if (K.opnieuw && !Object.keys(K.opnieuw).length) delete K.opnieuw;
+    for (const [k, t] of Object.entries(j.gelijk || {})) if (K.staat[k] && K.staat[k].h === kentH[k]) K.staat[k].t = t;
+    const elders = await openElders(), liveNu = [], geschreven = [];
+    const herstel = {}, herstelStaat = {}; let nieuwHier = false, geweigerdHier = '', vervangenHier = false, samenHier = false, opnieuwHier = false, hulpHier = false;
+    // voor wie het nieuwe antwoord leest (zoals Rommelland): items met de opslag als tekst
+    const terug = Object.assign({}, j, { items: {} });
+    for (const [k, it] of Object.entries(j.items || {})) {
+      if (!SLEUTELS.includes(k) || !it) continue;
+      let data; if (it.weg) data = null; else if (typeof it.z === 'string') { try { data = await uitpak(vanB64(it.z)); } catch (e) { continue; } } else if (typeof it.data === 'string') data = it.data; else continue;
+      if (data !== null) terug.items[k] = { t: it.t, data };
+      const hier = lees(k), st = K.staat[k], weg = j.geweigerd && j.geweigerd[k], verv = j.vervangen && j.vervangen[k], nieuw = { t: it.t, h: it.h || (data === null ? 'weg' : hash(data)) };
+      if (hier === data) { K.staat[k] = nieuw; wacht.push(zetBasis(k, { t: it.t, h: nieuw.h, data })); continue; }
+      // Mag de versie van de server hier neergezet worden? Alleen als hier intussen niet verder gespeeld is.
+      let mag;
+      if (k in verstuurd) mag = !!(weg || verv) && hier === verstuurd[k];
+      else if (hier === null) mag = !st || st.h === 'weg' || it.t > (st.t || 0);
+      else mag = !!st && st.h === hash(hier);
+      if (!mag) continue;
+      // staat dit spel in een ander tabblad open, dan zet dat tabblad het zelf neer (anders bewaart het spel daar straks zijn oude stand)
+      if (!vanDezePagina(k) && elders(k)) continue;
+      // een spel dat live kan bijwerken (Scorebord.live): meteen in het open spel, zonder te herladen (behalve als er om herladen
+      // gevraagd is, zoals na terugzetten met de tijdmachine)
+      if (vanDezePagina(k) && liveHaak[k] && !weg && verv !== 'opnieuw' && !opties.herlaad) {
+        let ok = false; try { ok = liveHaak[k](leesJSON(data), data) !== false; } catch (e) { ok = false; }
+        if (ok) { wacht.push(zetBasis(k, { t: it.t, h: nieuw.h, data })); try { if (data === null) localStorage.removeItem(k); else localStorage.setItem(k, data); } catch (e) {} K.staat[k] = nieuw; liveNu.push(verv === 'samen'); continue; }
+      }
+      wacht.push(zetBasis(k, { t: it.t, h: nieuw.h, data }));
+      if (vanDezePagina(k)) { herstel[k] = data; herstelStaat[k] = nieuw; nieuwHier = true; if (weg) geweigerdHier = weg; else if (verv === 'samen') samenHier = true; else if (verv === 'opnieuw') opnieuwHier = true; else if (verv) vervangenHier = true; }
+      else { try { if (data === null) localStorage.removeItem(k); else localStorage.setItem(k, data); } catch (e) {} K.staat[k] = nieuw; geschreven.push(k); if (k === SKEY) naamOpnieuw(); }
+    }
+    // hulp van Ruben: neerzetten, en altijd laten zien wat hij deed (zie toonHulp); er verandert nooit iets zonder bericht
+    const berichten = [];
+    for (const h of Array.isArray(j.hulp) ? j.hulp : []) {
+      if (!h || !h.nr || !/^[a-z0-9-]{3,40}$/.test(h.sleutel || '') || !['zet', 'wijzig', 'wis'].includes(h.soort)) continue;
+      if (H.gehad.includes(h.nr)) { if (!H.ontvangen.includes(h.nr)) H.ontvangen.push(h.nr); continue; }
+      if (!vanDezePagina(h.sleutel) && elders(h.sleutel)) continue;   // dat tabblad zet het zelf neer
+      let nieuw = null, ops = null; const oud = h.sleutel in herstel ? herstel[h.sleutel] : lees(h.sleutel);
+      try { if (h.soort === 'zet') nieuw = String(h.data); else if (h.soort === 'wijzig') { ops = JSON.parse(h.data); nieuw = wijzig(oud, ops); } } catch (e) { continue; }
+      if (vanDezePagina(h.sleutel)) { herstel[h.sleutel] = nieuw; delete herstelStaat[h.sleutel]; nieuwHier = true; hulpHier = true; }
+      else { try { if (nieuw === null) localStorage.removeItem(h.sleutel); else localStorage.setItem(h.sleutel, nieuw); } catch (e) {} geschreven.push(h.sleutel); }
+      if (h.sleutel === SKEY) naamOpnieuw();
+      if (nieuw === null) delete K.staat[h.sleutel]; else { K.staat[h.sleutel] = { h: 'hulp:' + h.nr, t: 0 }; (K.hulpUit = K.hulpUit || {})[h.sleutel] = h.nr; }
+      H.gehad.push(h.nr); H.ontvangen.push(h.nr);
+      berichten.push({ nr: h.nr, cadeau: !!(ops && ops.length && ops.every(o => 'erbij' in o && o.erbij > 0)), titel: String(h.titel || '').slice(0, 60), bericht: String(h.bericht || '').slice(0, 300) });
+    }
+    schrijfH(H);
+    K.laatst = Date.now(); K.v = 3; schrijfK(K);
+    await Promise.all(wacht);
+    if (berichten.length && !hulpHier) { toonHulp(berichten); setTimeout(() => koppelSync(true), 1500); }
+    // voor de homepage (Puzzels van vandaag): er staat iets nieuws in de opslag
+    if (geschreven.length) try { dispatchEvent(new CustomEvent('rommelhoekje-bijgewerkt', { detail: { sleutels: geschreven } })); } catch (e) {}
+    if (liveNu.length && !nieuwHier) toonKoppelMelding(liveNu.some(x => x) ? 'Wat je op je andere apparaat deed, is erbij gezet.' : 'Bijgewerkt met je andere apparaat.');
+    // nieuwe voortgang voor het spel dat nu open is: neerzetten bij het herladen (bovenaan dit blok, vóór het spel zijn opslag leest)
+    if (nieuwHier) {
+      const bewaar = soort => { try { sessionStorage.setItem('koppel-herstel', JSON.stringify(herstel)); sessionStorage.setItem('koppel-herstel-v', JSON.stringify({ code: K.code, staat: herstelStaat })); if (soort) sessionStorage.setItem(soort[0], soort[1]); } catch (e) {} location.reload(); };
+      if (hulpHier) { bewaar(['koppel-hulp', JSON.stringify(berichten)]); return terug; }
+      if (geweigerdHier) { bewaar(['koppel-geweigerd', geweigerdHier]); return terug; }
+      if (opnieuwHier) { bewaar(['koppel-opnieuw', '1']); return terug; }
+      if (vervangenHier) { bewaar(['koppel-vervangen', '1']); return terug; }
+      if ((eersteK && !stil) || opties.herlaad) { bewaar(samenHier ? ['koppel-samen', '1'] : null); return terug; }
+      const haal = async () => { const x = await koppelSync(true, { herlaad: true }); if (!x && bezigK) setTimeout(haal, 1500); };
+      toonKoppelMelding(samenHier ? 'Wat je op je andere apparaat deed, is erbij gezet.' : 'Op een ander apparaat is verder gespeeld.', 'Haal die voortgang op', haal);
+    }
+    return terug;
+  }
+  // bij het sluiten van een pagina: als allerlaatste (na de opslag van het spel) nog snel versturen wat veranderd is (alleen het verschil)
+  function sluitSync3(K, url) {
+    const items = sluitItems(K, 60000); if (!items) return;
+    try { fetch(url + '/sync', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ v: 3, code: K.code, items, kent: {}, apparaat: APPARAAT, alleenSturen: 1, live: 1, bv: BV }), keepalive: true }); } catch (e) {}
+  }
+  // zonder internet: wat er veranderde, in de wachtrij voor de service worker (die stuurt het zodra er weer verbinding is, ook als de
+  // pagina dicht is; Chrome en Android). Zet deze pagina later zelf gelijk, dan haalt ze de wachtrij weer weg.
+  function wachtrij(K, url) {
+    const items = sluitItems(K, 1.5e6); if (!items) return;
+    IDB.uitZet('sync', { url: url + '/sync', body: JSON.stringify({ v: 3, code: K.code, items, kent: {}, apparaat: APPARAAT, alleenSturen: 1, live: 1, bv: BV }), t: Date.now() })
+      .then(() => { if (navigator.serviceWorker && navigator.serviceWorker.ready) return navigator.serviceWorker.ready.then(r => r.sync && r.sync.register('rommelhoekje-sync')); }).catch(() => {});
+  }
+  function sluitItems(K, max) {
+    let hs = {}; try { hs = JSON.parse(sessionStorage.getItem('koppel-herstel') || '{}') || {}; } catch (e) {}
+    const items = {}; let grootte = 0;
+    for (const k of SLEUTELS) {
+      if (k in hs) continue; let v = null; try { v = localStorage.getItem(k); } catch (e) {}
+      const st = (K.staat || {})[k], nieuw = isOpnieuw(K, k, v); if (v === null || (st && st.h === hash(v) && !nieuw)) continue;
+      const it = { t: st ? st.t || 0 : 0, h: st && st.h ? st.h : '', nh: hash(v) }, b = basisGeheugen.get(k);
+      if (nieuw) it.nieuw = 1; if (K.hulpUit && K.hulpUit[k]) it.hulp = K.hulpUit[k];
+      if (b && typeof b.data === 'string' && st && b.h === st.h && !it.nieuw) it.d = verschil(b.data, v); else it.data = v;
+      const n = it.d ? it.d[2].length + 40 : v.length; if (grootte + n > max) continue; grootte += n; items[k] = it;
+    }
+    return Object.keys(items).length ? items : null;
+  }
+  const offline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+  // gelijkzetten: het nieuwe koppelen als de server het kent, anders het oude
+  async function koppelSync(stil, opties) {
+    opties = opties || {};
+    const K0 = leesK(); if (!K0 || !K0.code || bezigK) return null;
+    const inst = await klaar, url = adres(inst); if (!url) return null;
+    bezigK = true; laatsteSync = Date.now();
+    try {
+      if (await serverV3(inst)) { const j = await koppelSync3(stil, opties, K0, url); if (j) { IDB.uitWeg('sync'); LIVE.na(j); } if (j || (await serverV3(inst))) return j; }
+      return await koppelSync2(stil, opties, K0, url);
     } catch (e) { return null; } finally { bezigK = false; eersteK = false; }
   }
+  // ================================================================ LIVE (koppelen 2.0, fase 4): de deurbel
+  // Met een kaartje uit het antwoord op /sync opent deze pagina een WebSocket naar de deurbel van haar account (de worker rommellive).
+  // Zette dit apparaat iets op de server, dan belt het aan; belt een ander apparaat aan, dan zet deze pagina meteen gelijk. Valt de
+  // verbinding weg, dan opnieuw, steeds wat later (tot 2 minuten). Zonder deurbel (een oude scoreserver) werkt alles zoals eerst.
+  // Staat een spel met geld, muntjes of kaarten (geheel in de REGELS) ook op een ander apparaat open, dan vraagt de pagina die er als
+  // laatste bij kwam waar je verder wilt spelen, net als bij twee tabbladen.
+  const leesJSON = t => { if (typeof t !== 'string') return null; try { return JSON.parse(t); } catch (e) { return null; } };
+  const liveHaak = {};
+  // welke spellen in een ander tabblad (van deze site) open staan: elk spel houdt een slot vast (Web Locks)
+  const SLOT = 'rommelhoekje-pagina:', spelPagina = !!pagina && pagina !== 'index' && SLEUTELS.some(k => vanDezePagina(k));
+  async function openElders() {
+    let namen = [];
+    try { if (navigator.locks && navigator.locks.query) { const q = await navigator.locks.query(); namen = (q.held || []).map(l => l.name).filter(n => n && n.startsWith(SLOT)).map(n => n.slice(SLOT.length)); } } catch (e) {}
+    const anders = namen.filter(p => p && p !== pagina);
+    return k => anders.some(p => k.startsWith(EIGEN[p] || p));
+  }
+  const LIVE = (() => {
+    const kan = typeof WebSocket !== 'undefined' && !!APPARAAT;
+    const TAB = Math.random().toString(36).slice(2, 10).replace(/[^a-z0-9]/g, '') || 'tab0';
+    const PAG = SLEUTELS.some(k => vanDezePagina(k) && k !== 'rommelblok-v2' && (REGELS.soort(k) === 'geheel' || !!(REGELS.SPEL[k] || {}).geld)) ? (pagina + (location.hash === '#wedstrijd' ? '-wedstrijd' : '')).toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 48) : null;
+    let ws = null, wsCode = '', kaartCode = '', isOpen = false, kaart = null, kaartT = 0, wacht = 1000, poging = null, pingKlok = null, pongT = 0, opAf = null, stop = false, dicht = false;
+    const zend = m => { try { if (ws && isOpen) ws.send(typeof m === 'string' ? m : JSON.stringify(m)); } catch (e) {} };
+    const rust = ms => new Promise(ok => setTimeout(ok, ms));
+    // na elk gelijkzetten: een nieuw kaartje bewaren, en aanbellen als dit apparaat iets op de server zette
+    const sluit = () => { if (!ws) return; const s = ws; ws = null; isOpen = false; clearTimeout(pingKlok); try { s.close(1000); } catch (e) {} };
+    function na(j) {
+      if (!kan || !j) return;
+      // een andere koppelcode (een code ingevuld, of een nieuw account): de deurbel van het nieuwe account
+      const code = (leesK() || {}).code || '';
+      if (ws && wsCode !== code) sluit();
+      const s = {}; for (const [k, g] of Object.entries(j.gezet || {})) if (g && typeof g.t === 'number') s[k] = g.t;
+      for (const k of Object.keys(j.vervangen || {})) if (j.items && j.items[k] && typeof j.items[k].t === 'number') s[k] = j.items[k].t;   // samengevoegd: ook nieuw
+      if (Object.keys(s).length) zend({ t: 'nieuw', s });
+      if (j.live && typeof j.live.k === 'string' && /^(wss:\/\/[a-z0-9.-]+|ws:\/\/(localhost|127\.0\.0\.1))(:\d+)?\/live$/.test(j.live.url || '')) { kaart = j.live; kaartT = Date.now(); kaartCode = code; if (!ws && !stop && !dicht) { clearTimeout(poging); poging = null; verbind(); } }
+    }
+    async function verbind() {
+      poging = null;
+      if (!kan || ws || stop || dicht) return;
+      // een kaartje is twee minuten geldig: anders eerst gelijkzetten (dan missen we ook niets van wat er intussen gebeurde)
+      if (!kaart || Date.now() - kaartT > 100000) { kaart = null; const j = await koppelSync(true); if (!j) opnieuw(); return; }
+      const k = kaart; kaart = null; wsCode = kaartCode;
+      let s; try { s = new WebSocket(k.url + '?k=' + encodeURIComponent(k.k) + '&tab=' + TAB); } catch (e) { opnieuw(); return; }
+      ws = s; let sinds = 0;
+      s.onopen = () => { if (ws !== s) return; isOpen = true; sinds = Date.now(); pongT = sinds; if (PAG) zend({ t: 'open', p: PAG }); klop(); };
+      s.onmessage = e => { if (ws !== s) return; if (e.data === 'q') { pongT = Date.now(); return; } const m = leesJSON(e.data); if (m && typeof m === 'object') ontvang(m); };
+      s.onclose = e => {
+        if (ws !== s) return; ws = null; isOpen = false; clearTimeout(pingKlok);
+        if (opAf) { const f = opAf; opAf = null; f(); }
+        if (sinds && Date.now() - sinds > 30000) wacht = 1000;
+        if (e.code !== 4000) opnieuw();   // 4000: er staan te veel pagina's van dit account open; dan pas weer bij terugkomen
+      };
+      s.onerror = () => {};
+    }
+    function opnieuw() { if (stop || dicht || ws || poging) return; const ms = Math.round(wacht * (0.7 + Math.random() * 0.6)); wacht = Math.min(120000, wacht * 2); poging = setTimeout(verbind, ms); }
+    // elke 50 seconden even kloppen (de deurbel antwoordt zonder wakker te worden); kwam er te lang niets terug, dan opnieuw verbinden
+    function klop() { clearTimeout(pingKlok); pingKlok = setTimeout(() => { if (!isOpen) return; if (Date.now() - pongT > 110000) { try { ws.close(); } catch (e) {} return; } zend('p'); klop(); }, 50000); }
+    function nuMeteen() { if (stop || dicht || ws) return; clearTimeout(poging); poging = null; wacht = 1000; verbind(); }
+    // een seintje van een ander apparaat
+    function ontvang(m) {
+      if (m.t === 'nieuw') {
+        const s = m.s && typeof m.s === 'object' ? m.s : {}, sinds = Date.now();
+        if (s['koppel~gelukt']) try { dispatchEvent(new CustomEvent('rommelhoekje-gekoppeld')); } catch (e) {}
+        const bekend = () => { const st = (leesK() || {}).staat || {}; return Object.keys(s).length > 0 && Object.entries(s).every(([k, t]) => !SLEUTELS.includes(k) || (st[k] && (st[k].t || 0) >= t)); };
+        if (!m.alles && bekend()) return;   // al bekend (een ander tabblad van dit apparaat zette al gelijk)
+        const haal = async () => {
+          if (!m.alles ? bekend() : !spelPagina && ((leesK() || {}).laatst || 0) > sinds) return;
+          for (let i = 0; i < 30 && bezigK; i++) await rust(300);
+          await koppelSync(true);
+        };
+        // de tabbladen van dit apparaat één voor één (dan zet er maar één gelijk, en komt hulp maar één keer aan)
+        setTimeout(() => { try { if (navigator.locks && navigator.locks.request) { navigator.locks.request('rommelhoekje-live-sync', haal).catch(() => {}); return; } } catch (e) {} haal(); }, 60 + Math.random() * 300);
+      }
+      else if (m.t === 'ook' && PAG && m.p === PAG) vraag();
+      else if (m.t === 'geef' && PAG && m.p === PAG) geefAf();
+      else if (m.t === 'af' && opAf) { const f = opAf; opAf = null; f(); }
+    }
+    // ---- hetzelfde spel open op twee apparaten: waar wil je verder spelen?
+    let vraagOpen = false;
+    function vraag() {
+      if (vraagOpen || stop || !document.body) return; vraagOpen = true;
+      // een echt venster (showModal): dat komt boven alles, ook boven een venster dat het spel zelf al open had (zoals de dagbonus)
+      if (!document.getElementById('kp-ook-stijl')) { const st = document.createElement('style'); st.id = 'kp-ook-stijl'; st.textContent = 'dialog.kp-ook{border:0;border-radius:14px;padding:1.2rem 1.3rem;margin:auto;max-width:min(26rem,94vw);background:#FBF6E9;color:#231A26;box-shadow:0 10px 40px rgba(0,0,0,.4);font-family:system-ui,sans-serif}dialog.kp-ook::backdrop{background:rgba(10,14,30,.75)}'; document.head.appendChild(st); }
+      const w = document.createElement('dialog'); w.className = 'kp-ook'; w.setAttribute('role', 'alertdialog'); w.setAttribute('aria-labelledby', 'kp-ook-kop');
+      w.addEventListener('cancel', e => e.preventDefault());
+      w.innerHTML = '<h2 id="kp-ook-kop" style="margin:0 0 .4rem">Dit spel staat ook open op een ander apparaat</h2><p data-tekst style="margin:0 0 .9rem;line-height:1.45">Als je op twee apparaten tegelijk speelt, telt straks maar één van de twee. De andere bewaren we wel 30 dagen in de tijdmachine. Waar wil je verder spelen?</p><p data-knoppen style="display:flex;gap:.5rem;flex-wrap:wrap;margin:0"><button type="button" data-hier style="font:inherit;font-weight:800;border:0;border-radius:8px;padding:.6rem .9rem;background:#C8323C;color:#fff;cursor:pointer">Hier verder spelen</button><button type="button" data-daar style="font:inherit;font-weight:800;border:0;border-radius:8px;padding:.6rem .9rem;background:#E3D9CA;color:#231A26;cursor:pointer">Op het andere apparaat</button></p>';
+      document.body.appendChild(w); try { w.showModal(); } catch (e) { w.setAttribute('open', ''); } try { w.querySelector('[data-hier]').focus(); } catch (e) {}
+      w.querySelector('[data-hier]').onclick = async () => {
+        w.querySelector('[data-knoppen]').remove(); w.querySelector('[data-tekst]').textContent = 'Even je voortgang van je andere apparaat ophalen…';
+        const af = new Promise(ok => { opAf = ok; setTimeout(ok, 6000); });
+        zend({ t: 'neem', p: PAG }); await af; opAf = null;
+        for (let i = 0; i < 30 && bezigK; i++) await rust(300);
+        await koppelSync(true, { herlaad: true });   // staat daar iets nieuwers, dan herlaadt de pagina daarmee
+        w.remove(); vraagOpen = false;
+      };
+      w.querySelector('[data-daar]').onclick = () => { stop = true; try { sessionStorage.setItem('ander-apparaat', '1'); } catch (e) {} location.replace('./'); };
+    }
+    // een ander apparaat speelt hier verder: eerst versturen wat dit apparaat nog heeft, dan stoppen (naar de homepage, met uitleg)
+    async function geefAf() {
+      if (stop) return; stop = true;
+      for (let i = 0; i < 20 && bezigK; i++) await rust(300);
+      try { await koppelSync(true); } catch (e) {}
+      zend({ t: 'af', p: PAG });
+      try { sessionStorage.setItem('ander-apparaat', '1'); } catch (e) {}
+      location.replace('./');
+    }
+    if (kan) {
+      addEventListener('online', nuMeteen);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) nuMeteen(); });
+      // bij weggaan dicht (dan kan de browser de pagina bewaren voor de terugknop), en bij terugkomen weer open
+      addEventListener('pagehide', () => { dicht = true; clearTimeout(poging); poging = null; if (ws) { const s = ws; ws = null; isOpen = false; clearTimeout(pingKlok); try { s.close(1000); } catch (e) {} } });
+      addEventListener('pageshow', e => { if (e.persisted) { dicht = false; nuMeteen(); } });
+    }
+    // open: is de deurbel open (eventueel: voor dit account)
+    return { kan, na, open: code => isOpen && (!code || code === wsCode), uit: () => { stop = true; clearTimeout(poging); poging = null; sluit(); }, PAG };
+  })();
+  // een spel dat wat er op een ander apparaat gebeurde meteen kan laten zien (zonder te herladen): Scorebord.live(sleutel, f).
+  // f(nieuweStand, tekst) zet de nieuwe stand in het spel (de opslag zelf zet het blok daarna neer); geeft f false, dan kan het nu niet
+  // (bijvoorbeeld midden in een puzzel), en gaat het zoals altijd. Alleen voor spellen die kunnen samenvoegen (niet geheel in de REGELS).
+  function live(sleutel, f) { if (typeof f === 'function' && SLEUTELS.includes(sleutel) && vanDezePagina(sleutel) && REGELS.soort(sleutel) !== 'geheel') liveHaak[sleutel] = f; }
+  // dit spel staat open (voor de andere tabbladen, zie openElders)
+  if (spelPagina) try { if (navigator.locks && navigator.locks.request) { let los = null; const pak = () => navigator.locks.request(SLOT + pagina, { mode: 'shared' }, () => new Promise(ok => { los = ok; })).catch(() => {}); pak(); addEventListener('pagehide', () => { if (los) { los(); los = null; } }); addEventListener('pageshow', e => { if (e.persisted && !los) pak(); }); } } catch (e) {}
   const WOORD1 = ['rode', 'gele', 'blauwe', 'groene', 'paarse', 'gouden', 'zilveren', 'vrolijke', 'snelle', 'slimme', 'dappere', 'stille', 'grote', 'kleine', 'gekke', 'warme'];
   const WOORD2 = ['vlaai', 'raket', 'zolder', 'kraan', 'lamp', 'vos', 'uil', 'beer', 'trommel', 'vlieger', 'ster', 'koepel', 'piano', 'wolk', 'kikker', 'draak', 'tram', 'molen', 'sok', 'hoed', 'fiets', 'toren', 'boot', 'pinguin'];
   function maakCode() { const a = new Uint32Array(5); crypto.getRandomValues(a); return [WOORD1[a[0] % WOORD1.length], WOORD2[a[1] % WOORD2.length], WOORD2[a[2] % WOORD2.length], WOORD2[a[3] % WOORD2.length], 1000 + a[4] % 9000].join('-'); }
   const schoon = c => (c || '').toLowerCase().trim().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
-  async function maakKoppeling() { const K = { code: maakCode(), staat: {} }; schrijfK(K); await koppelSync(true); return K.code; }
-  async function gebruikCode(code) {
-    code = schoon(code); if (code.length < 12) return 'Die code is te kort.';
-    // eerst kijken wat er op de server staat: de voortgang van je andere apparaat wint
-    const K = { code, staat: {} };
-    for (const k of SLEUTELS) { let v = null; try { v = localStorage.getItem(k); } catch (e) {} if (v !== null) K.staat[k] = { h: hash(v), t: 0 }; }
-    schrijfK(K);
-    const j = await koppelSync(true);
-    if (!j) { schrijfK(null); return 'Koppelen lukte niet. Controleer je internet en probeer het opnieuw.'; }
-    if (!j.aantal) { schrijfK(null); return 'Bij deze code staat nog niets. Klopt hij wel? Maak hem anders op je andere apparaat.'; }
-    // wat alleen op dit apparaat staat, sturen we daarna mee
-    const K2 = leesK(); for (const k of SLEUTELS) if (K2.staat[k] && K2.staat[k].t === 0) delete K2.staat[k]; schrijfK(K2);
-    setTimeout(() => koppelSync(true), 300);
-    if (Object.keys(j.items || {}).some(vanDezePagina)) setTimeout(() => location.reload(), 600);
+  async function maakKoppeling() { const K = { code: maakCode(), staat: {}, v: 2 }; schrijfK(K); await koppelSync(true); return K.code; }
+  const vrij = async () => { for (let i = 0; i < 40 && bezigK; i++) await new Promise(r => setTimeout(r, 250)); };
+  // je voortgang (en je Rommelbeesten-verzameling) van de server halen; daarna bewaart dit apparaat niets meer op de server, tot je zelf weer een koppelcode maakt
+  async function verwijderAccount() {
+    const K = leesK(); if (!K || !K.code) return '';
+    const inst = await klaar, u = adres(inst); if (!u) return 'Er is geen verbinding met de server.';
+    let rb = ''; try { const s = JSON.parse(localStorage.getItem('rommelbeesten-speler') || 'null'); if (s && s.geheim) rb = String(s.geheim); } catch (e) {}
+    try { const r = await metTijd(u + '/account/weg', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ code: K.code, rb }) }); const j = await r.json().catch(() => ({})); if (r.status === 404) return 'Dit kan nog niet: de server krijgt binnenkort een nieuwe versie. Stuur Ruben anders een berichtje via de ideeënbox (kies Mijn gegevens).'; if (!r.ok) return j.fout || 'Dat lukte niet. Probeer het later opnieuw.'; } catch (e) { return 'Dat lukte niet. Controleer je internet en probeer het opnieuw.'; }
+    if (API.doetMee()) await API.stopEnVerwijder();
+    schrijfK({ uit: true, sinds: Date.now() }); IDB.leeg(); LIVE.uit();
     return '';
+  }
+  // het bericht als Ruben je hielp: je ziet altijd wat hij deed
+  function toonHulp(lijst) {
+    if (!lijst || !lijst.length) return;
+    if (!document.body) { addEventListener('DOMContentLoaded', () => toonHulp(lijst)); return; }
+    stijl();
+    const d = document.createElement('dialog'); d.className = 'kp-dlg'; d.setAttribute('aria-labelledby', 'kp-hulp-kop');
+    const cadeau = lijst.every(b => b.cadeau), binnen = document.createElement('div'); binnen.className = 'kp-in';
+    const kop = document.createElement('h2'); kop.id = 'kp-hulp-kop'; kop.textContent = cadeau ? '🎁 Een cadeautje van Ruben' : '🛠️ Ruben heeft je geholpen'; binnen.appendChild(kop);
+    for (const b of lijst) {
+      if (b.titel) { const s = document.createElement('p'); s.className = 'kp-klein'; s.style.margin = '.6rem 0 0'; s.style.fontWeight = '800'; s.textContent = b.titel; binnen.appendChild(s); }
+      const p = document.createElement('p'); p.className = 'kp-bericht'; p.style.fontSize = '1.05rem'; p.textContent = '“' + b.bericht + '”'; binnen.appendChild(p);
+    }
+    const klein = document.createElement('p'); klein.className = 'kp-klein'; klein.innerHTML = 'Ruben ziet alleen dat je dit bericht hebt gezien. Meer over je gegevens lees je in de <a href="privacy.html">privacyverklaring</a>.'; binnen.appendChild(klein);
+    const rij = document.createElement('div'); rij.className = 'kp-rij'; const knop = document.createElement('button'); knop.type = 'button'; knop.className = 'kp-knop kp-hoofd'; knop.textContent = cadeau ? 'Dank je wel!' : 'Fijn, dank je!'; rij.appendChild(knop); binnen.appendChild(rij); d.appendChild(binnen);
+    let klaarGezien = false;
+    const gezien = () => { if (klaarGezien) return; klaarGezien = true; const H = leesH(); for (const b of lijst) if (!H.gezien.includes(b.nr)) H.gezien.push(b.nr); schrijfH(H); setTimeout(() => koppelSync(true), 400); };
+    knop.onclick = () => { gezien(); if (d.open) d.close(); d.remove(); };
+    d.addEventListener('close', () => { gezien(); d.remove(); });
+    document.body.appendChild(d);
+    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+    knop.focus();
+  }
+  async function gebruikCode(code, zeker) {
+    code = schoon(code); if (code.length < 12) return 'Die code is te kort.';
+    const inst = await klaar, u = adres(inst), mis = 'Koppelen lukte niet. Controleer je internet en probeer het opnieuw.'; if (!u) return mis;
+    // eerst kijken of er iets bij deze code staat (zonder iets te versturen)
+    if (zeker !== true) try { const r = await metTijd(u + '/sync', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ v: 2, code, alleenAantal: 1 }) }); const j = await r.json(); if (!j.ok) return mis; if (!j.aantal) return 'Bij deze code staat nog niets. Klopt hij wel? Maak hem anders op je andere apparaat.'; } catch (e) { return mis; }
+    // dan koppelen: wat op allebei staat, beslist de server per spel (de meeste voortgang wint, de andere versie blijft bewaard); wat alleen hier staat, gaat mee
+    await vrij(); const oud = leesK(); schrijfK({ code, staat: {}, v: 2 });
+    const j = await koppelSync(true, { koppelen: true, herlaad: true });
+    if (!j) { schrijfK(oud); return mis; }
+    return '';
+  }
+  // ---------- een QR-code maken (eigen code, zonder bibliotheek): bytes, foutcorrectie M (15%), versie 1 tot 10 (tot 213 tekens).
+  // Volgens de norm ISO/IEC 18004: Reed-Solomon over GF(256), de acht maskers en de strafpunten, en een SVG om te tekenen.
+  const QR = (() => {
+    const ECC = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26], BLOK = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];   // per versie, bij foutcorrectie M
+    const keer = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11d); z ^= ((y >>> i) & 1) * x; } return z; };
+    const ruw = v => { let r = (16 * v + 128) * v + 64; if (v >= 2) { const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; } return r; };
+    const data = v => Math.floor(ruw(v) / 8) - ECC[v] * BLOK[v];
+    function rs(dat, n) {
+      const d = new Array(n).fill(0); d[n - 1] = 1; let w = 1;
+      for (let i = 0; i < n; i++) { for (let j = 0; j < n; j++) { d[j] = keer(d[j], w); if (j + 1 < n) d[j] ^= d[j + 1]; } w = keer(w, 2); }
+      const r = new Array(n).fill(0);
+      for (const b of dat) { const f = b ^ r.shift(); r.push(0); for (let i = 0; i < n; i++) r[i] ^= keer(d[i], f); }
+      return r;
+    }
+    function maak(tekst) {
+      const by = Array.from(new TextEncoder().encode(tekst)); let v = 1;
+      while (v <= 10 && 4 + (v < 10 ? 8 : 16) + by.length * 8 > data(v) * 8) v++;
+      if (v > 10) return null;
+      // de bits: soort (bytes), lengte, de tekst, een einde, en opvullen
+      const bits = []; const zet = (x, n) => { for (let i = n - 1; i >= 0; i--) bits.push((x >>> i) & 1); };
+      zet(4, 4); zet(by.length, v < 10 ? 8 : 16); for (const b of by) zet(b, 8);
+      const cap = data(v) * 8; zet(0, Math.min(4, cap - bits.length)); zet(0, (8 - bits.length % 8) % 8);
+      for (let p = 0xec; bits.length < cap; p ^= 0xec ^ 0x11) zet(p, 8);
+      const cw = []; for (let i = 0; i < bits.length; i += 8) cw.push(parseInt(bits.slice(i, i + 8).join(''), 2));
+      // in blokken, met foutcorrectie, en door elkaar
+      const nb = BLOK[v], ne = ECC[v], tot = Math.floor(ruw(v) / 8), kort = nb - tot % nb, kl = Math.floor(tot / nb), blokken = [];
+      for (let i = 0, k = 0; i < nb; i++) { const d = cw.slice(k, k + kl - ne + (i < kort ? 0 : 1)); k += d.length; const e = rs(d, ne); if (i < kort) d.push(0); blokken.push(d.concat(e)); }
+      const alles = []; for (let i = 0; i < blokken[0].length; i++) blokken.forEach((b, j) => { if (i !== kl - ne || j >= kort) alles.push(b[i]); });
+      // het raster: eerst de vaste patronen
+      const N = 17 + 4 * v, m = [], vast = [];
+      for (let i = 0; i < N; i++) { m.push(new Array(N).fill(false)); vast.push(new Array(N).fill(false)); }
+      const vak = (x, y, d) => { m[y][x] = d; vast[y][x] = true; };
+      for (let i = 0; i < N; i++) { vak(6, i, i % 2 === 0); vak(i, 6, i % 2 === 0); }
+      for (const [cx, cy] of [[3, 3], [N - 4, 3], [3, N - 4]]) for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const x = cx + dx, y = cy + dy, a = Math.max(Math.abs(dx), Math.abs(dy)); if (x >= 0 && x < N && y >= 0 && y < N) vak(x, y, a !== 2 && a !== 4); }
+      if (v >= 2) {
+        const na = Math.floor(v / 7) + 2, stap = Math.ceil((v * 4 + 4) / (na * 2 - 2)) * 2, pos = [6];
+        for (let p = N - 7; pos.length < na; p -= stap) pos.splice(1, 0, p);
+        pos.forEach((x, i) => pos.forEach((y, j) => { if ((i === 0 && j === 0) || (i === 0 && j === na - 1) || (i === na - 1 && j === 0)) return; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) vak(x + dx, y + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1); }));
+      }
+      const formaat = mask => {
+        const d = (0 << 3) | mask; let r = d; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+        const b = ((d << 10) | r) ^ 0x5412, bit = i => ((b >>> i) & 1) === 1;
+        for (let i = 0; i <= 5; i++) vak(8, i, bit(i));
+        vak(8, 7, bit(6)); vak(8, 8, bit(7)); vak(7, 8, bit(8));
+        for (let i = 9; i < 15; i++) vak(14 - i, 8, bit(i));
+        for (let i = 0; i < 8; i++) vak(N - 1 - i, 8, bit(i));
+        for (let i = 8; i < 15; i++) vak(8, N - 15 + i, bit(i));
+        vak(8, N - 8, true);
+      };
+      formaat(0);
+      if (v >= 7) { let r = v; for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1f25); const b = (v << 12) | r; for (let i = 0; i < 18; i++) { const d = ((b >>> i) & 1) === 1, a = N - 11 + i % 3, c = Math.floor(i / 3); vak(a, c, d); vak(c, a, d); } }
+      // de gegevens, in de zigzag van rechtsonder
+      let i = 0;
+      for (let r = N - 1; r >= 1; r -= 2) {
+        if (r === 6) r = 5;
+        for (let s = 0; s < N; s++) for (let j = 0; j < 2; j++) { const x = r - j, y = ((r + 1) & 2) === 0 ? N - 1 - s : s; if (!vast[y][x] && i < alles.length * 8) { m[y][x] = ((alles[i >>> 3] >>> (7 - (i & 7))) & 1) === 1; i++; } }
+      }
+      // het masker met de minste strafpunten
+      const MASK = [(x, y) => (x + y) % 2 === 0, (x, y) => y % 2 === 0, x => x % 3 === 0, (x, y) => (x + y) % 3 === 0, (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (x, y) => (x * y) % 2 + (x * y) % 3 === 0, (x, y) => ((x * y) % 2 + (x * y) % 3) % 2 === 0, (x, y) => ((x + y) % 2 + (x * y) % 3) % 2 === 0];
+      const pas = k => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (!vast[y][x] && MASK[k](x, y)) m[y][x] = !m[y][x]; };
+      const straf = () => {
+        let p = 0, donker = 0;
+        const lijn = rij => { let s = 0; for (let a = 0, n = 1; a < N; a++) { if (a + 1 < N && rij[a + 1] === rij[a]) n++; else { if (n >= 5) s += n - 2; n = 1; } } const t = rij.map(x => (x ? 1 : 0)).join(''); for (let a = t.indexOf('1011101'); a >= 0; a = t.indexOf('1011101', a + 1)) if (t.slice(Math.max(0, a - 4), a) === '0000'.slice(0, Math.min(4, a)) || t.slice(a + 7, a + 11) === '0000'.slice(0, Math.min(4, N - a - 7))) s += 40; return s; };
+        for (let y = 0; y < N; y++) { p += lijn(m[y]); p += lijn(m.map(r => r[y])); }
+        for (let y = 0; y < N - 1; y++) for (let x = 0; x < N - 1; x++) if (m[y][x] === m[y][x + 1] && m[y][x] === m[y + 1][x] && m[y][x] === m[y + 1][x + 1]) p += 3;
+        for (const r of m) for (const x of r) if (x) donker++;
+        return p + Math.floor(Math.abs(donker * 20 - N * N * 10) / (N * N)) * 10;
+      };
+      let best = 0, laagst = Infinity;
+      for (let k = 0; k < 8; k++) { pas(k); formaat(k); const s = straf(); if (s < laagst) { laagst = s; best = k; } pas(k); }
+      pas(best); formaat(best);
+      return m;
+    }
+    // als SVG (donker op licht, met de rustige rand van 4 vakjes eromheen)
+    function svg(tekst, label) {
+      const m = maak(tekst); if (!m) return '';
+      const N = m.length, W = N + 8; let d = '';
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (m[y][x]) { let n = 1; while (x + n < N && m[y][x + n]) n++; d += 'M' + (x + 4) + ' ' + (y + 4) + 'h' + n + 'v1h-' + n + 'z'; x += n - 1; }
+      return `<svg class="kp-qr" viewBox="0 0 ${W} ${W}" role="img" aria-label="${label || 'QR-code'}" shape-rendering="crispEdges"><rect width="${W}" height="${W}" fill="#fff"/><path d="${d}" fill="#231A26"/></svg>`;
+    }
+    return { maak, svg };
+  })();
+  // ---------- koppelen met een QR-code, en je account bewaren met een passkey (fase 5)
+  // Een QR-code: het apparaat met een account vraagt de server om een koppelbewijs (8 tekens, 5 minuten, één keer) en toont het als
+  // QR-code naar de homepage (#koppel=...). Het andere apparaat vraagt eerst of je wilt koppelen, en krijgt dan van de server de
+  // koppelcode. Het eerste apparaat hoort dat via de deurbel ('koppel~gelukt'), of kijkt zelf elke paar seconden.
+  // Een passkey (Face ID, Touch ID of de pincode van je apparaat): de server bewaart de koppelcode versleuteld bij de passkey, en geeft
+  // hem terug als de passkey een goede handtekening zet. De passkey heet 'Rommelhoekje-account' en staat los van die van de werkplaats.
+  const kpStatus = () => { try { return JSON.parse(localStorage.getItem(KV) || 'null') || {}; } catch (e) { return {}; } };
+  const qrKan = () => !!kpStatus().qr;
+  const pkKan = () => { const rp = kpStatus().pk; try { return !!rp && !!window.PublicKeyCredential && !!(navigator.credentials && navigator.credentials.create) && (location.hostname === rp || location.hostname.endsWith('.' + rp)); } catch (e) { return false; } };
+  const BEWIJS_TEKENS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', GEKOPPELD = 'Gekoppeld! Je speelt hier nu verder met dezelfde voortgang als op je andere apparaat.';
+  const schoonBewijs = b => String(b || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const isBewijs = b => b.length === 8 && [...b].every(c => BEWIJS_TEKENS.includes(c));
+  const b64u = b => naarB64(new Uint8Array(b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const vanB64u = s => vanB64(String(s).replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - String(s).length % 4) % 4));
+  async function kpPost(pad, lijf) {
+    const inst = await klaar, u = adres(inst); if (!u) throw new Error('Er is geen verbinding met de server.');
+    let r; try { r = await metTijd(u + pad, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(lijf || {}) }); } catch (e) { throw new Error('Dat lukte niet. Controleer je internet.'); }
+    const j = await r.json().catch(() => null);
+    if (!j || !j.ok) { const f = new Error(j && j.fout && !/^Niet gevonden$/.test(j.fout) ? j.fout : 'Dat lukte niet. Probeer het zo nog eens.'); f.j = j || {}; throw f; }
+    return j;
+  }
+  // de 8 tekens onder een QR-code (of uit het adres): de server geeft de koppelcode, en dan koppelen zoals met een gewone code
+  async function koppelMetBewijs(B) {
+    let j; try { j = await kpPost('/koppel/gebruik', { bewijs: B }); } catch (e) { return e.message; }
+    const K = leesK(); if (K && K.code === j.code) return '';
+    return gebruikCode(j.code, true);
+  }
+  // op het nieuwe apparaat: een QR-code gescand (de homepage met #koppel=...). Nooit vanzelf koppelen: eerst vragen.
+  let bewijsWacht = false;
+  function koppelVraag(B) {
+    maakDlg(); qrSessie = null; dlg.dataset.scherm = 'vraag';
+    const K = leesK();
+    dlg.innerHTML = `<div class="kp-in"><h2>Dit apparaat koppelen?</h2><p>Je hebt de QR-code van je andere apparaat gescand. Koppel je dit apparaat, dan speel je hier verder met dezelfde voortgang als daar.</p>${K && K.code ? '<p class="kp-klein">Wat al op dit apparaat staat, gaat mee. Speelde je een spel op allebei, dan wint de meeste voortgang; de andere versie blijft bewaard.</p>' : ''}<p class="kp-klein">Koppel alleen als je de QR-code zelf hebt gemaakt, op je eigen apparaat. Speel je op dit apparaat in de app op je beginscherm? Open die dan, en vul daar de 8 tekens onder de QR-code in.</p><p class="kp-fout" id="kp-fout" role="status"></p><div class="kp-rij"><button class="kp-knop kp-hoofd" id="kp-ja" type="button">Ja, koppel</button><button class="kp-knop" id="kp-nee" type="button">Nee</button></div></div>`;
+    const q = id => dlg.querySelector('#' + id);
+    const klaarMet = () => { if (!bewijsWacht) return; bewijsWacht = false; const K2 = leesK(); if (!K2 || (!K2.code && !K2.uit)) maakKoppeling().catch(() => {}); };
+    q('kp-nee').onclick = () => dlg.close();
+    q('kp-ja').onclick = async () => { q('kp-ja').disabled = true; q('kp-fout').textContent = 'Even bezig...'; const f = await koppelMetBewijs(B); if (f) { q('kp-ja').disabled = false; q('kp-fout').textContent = f; return; } bewijsWacht = false; openKoppel(GEKOPPELD); };
+    dlg.addEventListener('close', klaarMet, { once: true });
+    if (!dlg.open) dlg.showModal(); q('kp-ja').focus();
+  }
+  // op het apparaat met een account: de QR-code tonen, aftellen, en kijken of hij gebruikt is
+  let qrSessie = null;
+  async function koppelQR() {
+    const mijn = qrSessie = {}, K = leesK(); if (!K || !K.code) return openKoppel();
+    dlg.dataset.scherm = 'qr';
+    let af = false;
+    const zet = html => { if (qrSessie !== mijn) return; dlg.innerHTML = '<div class="kp-in"><h2>📱 Koppel een ander apparaat</h2>' + html + '</div>'; const t = dlg.querySelector('#kp-terug'); if (t) t.onclick = () => { stop(); openKoppel(); }; const n = dlg.querySelector('#kp-nieuw'); if (n) n.onclick = () => { stop(); koppelQR(); }; const f = dlg.querySelector('.kp-knop.kp-hoofd') || t; if (f) f.focus(); };
+    const terug = '<button class="kp-knop" type="button" id="kp-terug">Terug</button>';
+    const seintje = () => kijk();
+    const stop = () => { if (qrSessie === mijn) qrSessie = null; removeEventListener('rommelhoekje-gekoppeld', seintje); };
+    dlg.addEventListener('close', stop, { once: true }); addEventListener('rommelhoekje-gekoppeld', seintje);
+    zet('<p class="kp-klein" role="status">Even een code maken...</p>');
+    let j; try { await vrij(); j = await kpPost('/koppel/bewijs', { code: K.code }); } catch (e) { zet(`<p class="kp-fout" role="alert">${tmEsc(e.message)}</p><div class="kp-rij">${terug}</div>`); return; }
+    const B = j.bewijs, eind = Date.now() + (j.geldig || 300) * 1000, url = new URL('./', location.href).href + '#koppel=' + B;
+    zet(`<p>Scan deze QR-code met de camera van je andere apparaat:</p>${QR.svg(url, 'QR-code om een ander apparaat te koppelen')}<p class="kp-klein kp-midden">Lukt scannen niet? Open dan dit venster op je andere apparaat, kies <b>Al een account op een ander apparaat?</b> en vul deze 8 tekens in:</p><div class="kp-code kp-bewijs">${B.slice(0, 4)}-${B.slice(4)}</div><p class="kp-klein kp-midden" id="kp-klok"></p><div class="kp-rij">${terug}</div>`);
+    const verlopen = () => { if (af) return; af = true; zet(`<p>Deze code is verlopen. Een code werkt 5 minuten, en één keer.</p><div class="kp-rij"><button class="kp-knop kp-hoofd" type="button" id="kp-nieuw">Maak een nieuwe code</button>${terug}</div>`); };
+    async function kijk() {
+      if (qrSessie !== mijn || af) return; let s; try { s = await kpPost('/koppel/stand', { code: K.code, bewijs: B }); } catch (e) { return; }
+      if (qrSessie !== mijn || af) return;
+      if (s.stand === 'gebruikt') { af = true; zet(`<p class="kp-goed" role="status">✅ Gekoppeld! Je andere apparaat speelt nu verder met dezelfde voortgang als hier.</p><div class="kp-rij"><button class="kp-knop kp-hoofd" type="button" id="kp-terug">Fijn!</button></div>`); setTimeout(() => koppelSync(true), 4000); }
+      else if (s.stand !== 'wacht') verlopen();
+    }
+    const tik = () => { if (qrSessie !== mijn || af) return; const over = Math.max(0, Math.ceil((eind - Date.now()) / 1000)), el = dlg.querySelector('#kp-klok'); if (el) el.textContent = 'Nog ' + Math.floor(over / 60) + ':' + String(over % 60).padStart(2, '0') + ' geldig · één keer te gebruiken'; if (over <= 0) { kijk().then(verlopen); return; } setTimeout(tik, 1000); };
+    const peil = () => { if (qrSessie !== mijn || af) return; kijk(); setTimeout(peil, LIVE.open() ? 15000 : 3000); };
+    tik(); setTimeout(peil, 3000);
+  }
+  // ---------- de passkey
+  const apparaatNaam = () => { const u = navigator.userAgent || ''; return /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(u) ? 'Android' : /Macintosh|Mac OS X/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : /CrOS/.test(u) ? 'Chromebook' : /Linux/.test(u) ? 'Linux' : 'apparaat'; };
+  // de vraag van de server alvast ophalen, zodat de passkey meteen na de tik kan beginnen (Safari wil dat)
+  let pkKlaar = {};
+  const pkVooraf = (soort, code) => { pkKlaar[soort] = { t: Date.now(), p: kpPost(soort === 'terug' ? '/passkey/vraag' : '/passkey/begin', soort === 'terug' ? {} : { code }).catch(e => e) }; };
+  const pkNeem = async (soort, code) => { const v = pkKlaar[soort]; delete pkKlaar[soort]; const j = v && Date.now() - v.t < 240000 ? await v.p : null; if (j && !(j instanceof Error)) return j; return kpPost(soort === 'terug' ? '/passkey/vraag' : '/passkey/begin', soort === 'terug' ? {} : { code }); };
+  const pkFout = e => new Error(e && e.name === 'InvalidStateError' ? 'Op dit apparaat is je account al bewaard met een passkey.' : e && e.name === 'NotAllowedError' ? 'Dat is gestopt, of het duurde te lang. Probeer het nog eens.' : 'Dat lukte niet op dit apparaat.');
+  async function pkBewaar() {
+    const K = leesK(); if (!K || !K.code) throw new Error('Dit apparaat is niet gekoppeld.');
+    const v = await pkNeem('maak', K.code);
+    let c; try { c = await navigator.credentials.create({ publicKey: { challenge: vanB64u(v.challenge), rp: v.rp, user: { id: vanB64u(v.user.id), name: v.user.name, displayName: v.user.displayName }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' }, attestation: 'none', timeout: 120000, excludeCredentials: (v.uitsluiten || []).map(id => ({ type: 'public-key', id: vanB64u(id) })) } }); } catch (e) { throw pkFout(e); }
+    if (!c) throw pkFout();
+    await kpPost('/passkey/klaar', { code: K.code, challenge: v.challenge, id: b64u(c.rawId), clientDataJSON: b64u(c.response.clientDataJSON), attestationObject: b64u(c.response.attestationObject), naam: apparaatNaam() });
+  }
+  async function pkTerug() {
+    const v = await pkNeem('terug');
+    let c; try { c = await navigator.credentials.get({ publicKey: { challenge: vanB64u(v.challenge), rpId: v.rpId, userVerification: 'required', timeout: 120000 } }); } catch (e) { pkVooraf('terug'); throw e && e.name === 'NotAllowedError' ? new Error('Er is geen passkey gekozen. Je passkey staat op het apparaat (of bij het wachtwoordprogramma) waar je hem maakte. Gebruik anders je koppelcode, of de QR-code van je andere apparaat.') : pkFout(e); }
+    if (!c) throw pkFout();
+    let j; try { j = await kpPost('/passkey/terug', { challenge: v.challenge, id: b64u(c.rawId), clientDataJSON: b64u(c.response.clientDataJSON), authenticatorData: b64u(c.response.authenticatorData), signature: b64u(c.response.signature), userHandle: c.response.userHandle ? b64u(c.response.userHandle) : null }); }
+    catch (e) { pkVooraf('terug'); if (e.j && e.j.onbekend) try { const p = PublicKeyCredential.signalUnknownCredential({ rpId: v.rpId, credentialId: b64u(c.rawId) }); if (p && p.catch) p.catch(() => {}); } catch (x) {} throw e; }
+    const K = leesK(); if (K && K.code === j.code) return true;
+    const f = await gebruikCode(j.code, true); if (f) throw new Error(f);
+    return false;
+  }
+  // in het venster 'Je account': is het account bewaard met een passkey, en de knoppen om er een te maken of ze weg te halen
+  async function pkToon(plek, fout) {
+    const K = leesK(); if (!K || !K.code) return;
+    let lijst; try { lijst = (await kpPost('/passkey/lijst', { code: K.code })).lijst || []; } catch (e) { plek.remove(); return; }
+    if (!plek.isConnected) return;
+    const namen = [...new Set(lijst.map(p => p.naam || 'apparaat'))].map(tmEsc).join(', ');
+    plek.innerHTML = lijst.length ? `<p class="kp-klein" style="margin:0">🔑 Je account is bewaard met ${lijst.length === 1 ? 'een passkey' : lijst.length + ' passkeys'} (${namen}). Daarmee haal je het terug op een nieuw apparaat, of als je browser leeg is gemaakt. <button class="kp-link" id="kp-pk-maak" type="button">Nog een passkey</button> · <button class="kp-link" id="kp-pk-weg" type="button">Weghalen</button></p>`
+      : `<p class="kp-klein" style="margin:0 0 .4rem"><b>Je account bewaren zonder code?</b> Met een passkey haal je het terug met Face ID, Touch ID of de pincode van je apparaat, ook als je browser leeg is gemaakt. Geen e-mailadres, geen wachtwoord.</p><button class="kp-knop" id="kp-pk-maak" type="button">🔑 Bewaar met een passkey</button>`;
+    if (lijst.length < 10) pkVooraf('maak', K.code);
+    const m = plek.querySelector('#kp-pk-maak'), w = plek.querySelector('#kp-pk-weg');
+    if (m) m.onclick = async () => { m.disabled = true; fout.textContent = 'Volg de stappen op je apparaat...'; try { await pkBewaar(); fout.textContent = ''; openKoppel('Je account is bewaard met een passkey. Op een nieuw apparaat kies je Koppel je apparaten, en dan Haal je account terug.'); } catch (e) { m.disabled = false; fout.textContent = e.message; } };
+    if (w) w.onclick = async () => {
+      if (!confirm('Je passkeys voor het Rommelhoekje-account weghalen?\n\nDan kun je je account niet meer terughalen met Face ID, Touch ID of je pincode. Je koppelcode en je voortgang blijven gewoon werken.')) return;
+      fout.textContent = 'Even bezig...';
+      try { const j = await kpPost('/passkey/weg', { code: K.code }); for (const id of j.weg || []) try { const p = PublicKeyCredential.signalUnknownCredential({ rpId: kpStatus().pk, credentialId: id }); if (p && p.catch) p.catch(() => {}); } catch (x) {} openKoppel('De passkeys zijn weggehaald. Staat er nog een in je wachtwoorden? Die kun je daar ook weghalen.'); } catch (e) { fout.textContent = e.message; }
+    };
   }
   // ---------- het venster
   let dlg = null;
@@ -223,26 +1277,95 @@
     .kp-dlg::backdrop { background: rgba(10,14,30,.6); } .kp-in { padding: 1.1rem 1.3rem 1.2rem; } .kp-in h2 { margin: 0 0 .4rem; } .kp-in p { margin: .4rem 0; line-height: 1.45; }
     .kp-code { font-size: 1.4rem; font-weight: 800; letter-spacing: .02em; background: #FBF6E9; border-radius: 8px; padding: .6rem .8rem; text-align: center; margin: .6rem 0; user-select: all; }
     .kp-rij { display: flex; gap: .45rem; flex-wrap: wrap; margin-top: .6rem; } .kp-rij input { flex: 1 1 12rem; font: inherit; padding: .55rem .7rem; border-radius: 6px; border: 2px solid #C9A24E; background: #FBF6E9; }
-    .kp-knop { font: inherit; font-weight: 800; border: 0; border-radius: 6px; padding: .55rem .9rem; cursor: pointer; background: #FBF6E9; color: #231A26; box-shadow: 0 2px 0 rgba(0,0,0,.3); } .kp-knop.hoofd { background: #C8323C; color: #fff; }
-    .kp-klein { font-size: .82rem; color: #5E5643; } .kp-fout { color: #C8323C; font-weight: 700; min-height: 1.2em; }
+    .kp-knop { font: inherit; font-weight: 800; border: 0; border-radius: 6px; padding: .55rem .9rem; cursor: pointer; background: #FBF6E9; color: #231A26; box-shadow: 0 2px 0 rgba(0,0,0,.3); } .kp-knop.kp-hoofd { background: #C8323C; color: #fff; }
+    .kp-klein { font-size: .82rem; color: #5E5643; } .kp-klein a, .kp-link { color: #9E2430; font: inherit; font-weight: 700; } .kp-link { background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; } .kp-fout { color: #C8323C; font-weight: 700; min-height: 1.2em; }
+    .kp-lijst { list-style: none; margin: .6rem 0; padding: .15rem; max-height: min(50vh, 22rem); overflow: auto; display: grid; gap: .4rem; } .kp-dag { font-weight: 800; font-size: .82rem; margin-top: .3rem; }
+    .kp-keus { width: 100%; text-align: left; font: inherit; border: 2px solid #231A26; border-radius: 8px; padding: .5rem .7rem; cursor: pointer; background: #FBF6E9; color: #231A26; display: grid; gap: .1rem; } .kp-keus span { font-size: .85rem; color: #5E5643; } .kp-keus:hover { background: #fff; }
+    .kp-label { font-style: normal; font-size: .72rem; font-weight: 800; background: #C8323C; color: #fff; border-radius: 999px; padding: .05rem .45rem; margin-left: .25rem; white-space: nowrap; } .kp-dlg :focus-visible { outline: 3px solid #C8323C; outline-offset: 2px; }
     .kp-melding { position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 9999; background: #FBF6E9; color: #231A26; font: 700 .92rem 'Bricolage Grotesque', system-ui, sans-serif; padding: .6rem .9rem; border-radius: 10px; box-shadow: 0 0 0 3px #231A26, 0 6px 0 3px rgba(0,0,0,.3); display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; justify-content: center; max-width: 92vw; }
+    .kp-qr { display: block; width: min(15rem, 70vw); height: auto; margin: .5rem auto .3rem; border-radius: 10px; box-shadow: 0 0 0 3px #231A26; background: #fff; } .kp-bewijs { font-size: 1.7rem; letter-spacing: .14em; font-variant-numeric: tabular-nums; padding: .35rem .6rem; }
+    .kp-goed { background: #DCEBCB; border-radius: 8px; padding: .5rem .7rem; font-weight: 700; } .kp-pk { margin: .8rem 0 .2rem; padding-top: .7rem; border-top: 2px dashed #C9A24E; } .kp-midden { text-align: center; }
     .kp-knopje { position: fixed; right: .9rem; bottom: .9rem; z-index: 50; font: 800 .88rem 'Bricolage Grotesque', system-ui, sans-serif; border: 0; border-radius: 999px; padding: .55rem .9rem; cursor: pointer; background: #FBF6E9; color: #231A26; box-shadow: 0 0 0 3px #231A26, 0 4px 0 3px rgba(0,0,0,.3); }`; document.head.appendChild(st); }
-  function toonKoppelMelding(tekst, knop, doe) { stijl(); const m = document.createElement('div'); m.className = 'kp-melding'; m.setAttribute('role', 'status'); m.innerHTML = `<span>${tekst}</span>${knop ? `<button class="kp-knop hoofd" type="button">${knop}</button>` : ''}`; if (knop) m.querySelector('button').onclick = () => { m.remove(); doe(); }; document.body.appendChild(m); setTimeout(() => m.remove(), knop ? 20000 : 4000); }
-  function openKoppel() {
-    stijl(); if (!dlg) { dlg = document.createElement('dialog'); dlg.className = 'kp-dlg'; document.body.appendChild(dlg); dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); }); }
+  function toonKoppelMelding(tekst, knop, doe) { stijl(); const m = document.createElement('div'); m.className = 'kp-melding'; m.setAttribute('role', 'status'); m.innerHTML = `<span>${tekst}</span>${knop ? `<button class="kp-knop kp-hoofd" type="button">${knop}</button>` : ''}`; if (knop) m.querySelector('button').onclick = () => { m.remove(); doe(); }; document.body.appendChild(m); setTimeout(() => m.remove(), knop ? 20000 : 4000); }
+  function maakDlg() { stijl(); if (!dlg) { dlg = document.createElement('dialog'); dlg.className = 'kp-dlg'; document.body.appendChild(dlg); dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); }); } }
+  function openKoppel(melding) {
+    maakDlg(); qrSessie = null; if (typeof melding !== 'string') melding = '';
     const K = leesK();
+    // weet dit apparaat nog niet wat de server kan (QR-code, passkey)? Dan even vragen, en het venster opnieuw tekenen
+    if (!('qr' in kpStatus())) klaar.then(inst => serverV3(inst)).then(() => { if (dlg.open && dlg.dataset.scherm === 'account' && 'qr' in kpStatus()) openKoppel(melding); }).catch(() => {});
     const geleden = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'net' : m < 60 ? m + ' minuten geleden' : Math.round(m / 60) + ' uur geleden'; };
-    dlg.innerHTML = K && K.code ? `<div class="kp-in"><h2>Je account</h2><p>Je voortgang staat veilig op de server. Met deze code haal je hem op een ander apparaat op, of terug als je browser leeg is gemaakt. Bewaar hem goed:</p><div class="kp-code">${K.code}</div><p class="kp-klein">Vul deze code in op een ander apparaat om ook daar verder te spelen. ${K.laatst ? 'Laatst gelijkgezet: ' + geleden(K.laatst) + '.' : ''}</p><p class="kp-fout" id="kp-fout"></p><div class="kp-rij"><button class="kp-knop hoofd" id="kp-nu" type="button">Nu gelijkzetten</button><button class="kp-knop" id="kp-los" type="button">Ontkoppelen</button><button class="kp-knop" id="kp-dicht" type="button">Sluiten</button></div></div>`
-      : `<div class="kp-in"><h2>Koppel je apparaten</h2><p>Speel je op een computer én op een telefoon of tablet? Koppel ze, dan gaat je voortgang in alle spellen mee: je vlaaien, je Rommelbeesten, het hotel, je records en meer.</p><div class="kp-rij"><button class="kp-knop hoofd" id="kp-maak" type="button">Maak een koppelcode</button></div><p style="margin-top:1rem"><b>Heb je al een code?</b> Vul hem hier in:</p><div class="kp-rij"><input id="kp-invoer" placeholder="bijvoorbeeld rode-vlaai-raket-123" autocomplete="off" aria-label="Koppelcode"><button class="kp-knop" id="kp-koppel" type="button">Koppelen</button></div><p class="kp-fout" id="kp-fout"></p><p class="kp-klein">Je voortgang wordt zonder naam bewaard, alleen bij een versleutelde vorm van je code. Iedereen met je code kan je voortgang overnemen, dus deel hem alleen met je eigen apparaten.</p><div class="kp-rij"><button class="kp-knop" id="kp-dicht" type="button">Sluiten</button></div></div>`;
-    const q = id => dlg.querySelector('#' + id);
+    dlg.dataset.scherm = 'account';
+    dlg.innerHTML = K && K.code ? `<div class="kp-in"><h2>Je account</h2>${melding ? `<p class="kp-goed" role="status">${tmEsc(melding)}</p>` : ''}<p>Je voortgang staat veilig op de server. Met deze code haal je hem op een ander apparaat op, of terug als je browser leeg is gemaakt. Bewaar hem goed:</p><div class="kp-code">${K.code}</div><p class="kp-klein">Vul deze code in op een ander apparaat om ook daar verder te spelen. ${K.laatst ? 'Laatst gelijkgezet: ' + geleden(K.laatst) + '.' : ''}</p>${qrKan() ? '<div class="kp-rij"><button class="kp-knop kp-hoofd" id="kp-qr" type="button">📱 Koppel een ander apparaat</button></div>' : ''}${pkKan() ? '<div class="kp-pk" id="kp-pk"></div>' : ''}${qrKan() ? `<details class="kp-pk" id="kp-ander"><summary class="kp-klein" style="cursor:pointer"><b>Al een account op een ander apparaat?</b></summary><p class="kp-klein">Vul hier de koppelcode in, of de 8 tekens onder de QR-code op je andere apparaat. Dan gebruikt dit apparaat voortaan dat account; wat hier al staat, gaat mee.</p><div class="kp-rij"><input id="kp-invoer" placeholder="bijvoorbeeld rode-vlaai-raket-123" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Koppelcode of de 8 tekens onder de QR-code"><button class="kp-knop" id="kp-koppel" type="button">Koppelen</button></div>${pkKan() ? '<div class="kp-rij"><button class="kp-knop" id="kp-pk-terug" type="button">🔑 Haal je account terug met een passkey</button></div>' : ''}</details>` : ''}<p class="kp-fout" id="kp-fout"></p><div class="kp-rij"><button class="kp-knop${qrKan() ? '' : ' kp-hoofd'}" id="kp-nu" type="button">Nu gelijkzetten</button>${tmKan() ? '<button class="kp-knop" id="kp-tijd" type="button">⏪ Tijdmachine</button>' : ''}<button class="kp-knop" id="kp-los" type="button">Ontkoppelen</button><button class="kp-knop" id="kp-dicht" type="button">Sluiten</button></div><p class="kp-klein" style="margin-top:1rem">Wil je niet dat je voortgang op de server staat? <button class="kp-link" id="kp-weg" type="button">Verwijder mijn gegevens van de server</button>. Lees ook de <a href="privacy.html">privacyverklaring</a>.</p></div>`
+      : `<div class="kp-in"><h2>Koppel je apparaten</h2>${K && K.uit ? '<p><b>Je voortgang staat nu alleen op dit apparaat.</b> Er gaat niets naar de server, tot je zelf een koppelcode maakt.</p>' : ''}<p>Speel je op een computer én op een telefoon of tablet? Koppel ze, dan gaat je voortgang in alle spellen mee: je vlaaien, je Rommelbeesten, het hotel, je records en meer.</p><div class="kp-rij"><button class="kp-knop kp-hoofd" id="kp-maak" type="button">Maak een koppelcode</button></div><p style="margin-top:1rem"><b>${qrKan() ? 'Al een account op een ander apparaat?' : 'Heb je al een code?'}</b> Vul hier je koppelcode in${qrKan() ? ', of de code van 8 tekens onder de QR-code op je andere apparaat' : ''}:</p><div class="kp-rij"><input id="kp-invoer" placeholder="bijvoorbeeld rode-vlaai-raket-123" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Koppelcode"><button class="kp-knop" id="kp-koppel" type="button">Koppelen</button></div>${qrKan() ? '<p class="kp-klein">Heeft je andere apparaat al een account? Kies daar <b>📱 Koppel een ander apparaat</b>, en scan de QR-code met de camera van dit apparaat.</p>' : ''}${pkKan() ? '<p style="margin-top:1rem"><b>Je account bewaard met een passkey?</b> Haal het terug met Face ID, Touch ID of je pincode:</p><div class="kp-rij"><button class="kp-knop" id="kp-pk-terug" type="button">🔑 Haal je account terug</button></div>' : ''}<p class="kp-fout" id="kp-fout"></p><p class="kp-klein">Je voortgang wordt zonder naam bewaard, alleen bij een versleutelde vorm van je code. Iedereen met je code kan je voortgang overnemen, dus deel hem alleen met je eigen apparaten.</p><div class="kp-rij"><button class="kp-knop" id="kp-dicht" type="button">Sluiten</button></div></div>`;
+    const q = id => dlg.querySelector('#' + id); dlg.onclick = null;
     q('kp-dicht').onclick = () => dlg.close();
+    if (q('kp-tijd')) q('kp-tijd').onclick = () => tijdmachine('');
     if (q('kp-maak')) q('kp-maak').onclick = async () => { q('kp-maak').disabled = true; q('kp-fout').textContent = 'Even bezig...'; await maakKoppeling(); openKoppel(); };
-    if (q('kp-koppel')) { const ga = async () => { q('kp-fout').textContent = 'Even bezig...'; const f = await gebruikCode(q('kp-invoer').value); if (f) q('kp-fout').textContent = f; else openKoppel(); }; q('kp-koppel').onclick = ga; q('kp-invoer').onkeydown = e => { if (e.key === 'Enter') ga(); }; }
+    // een koppelcode, of de 8 tekens onder een QR-code
+    if (q('kp-koppel')) { const ga = async () => { q('kp-fout').textContent = 'Even bezig...'; const w = q('kp-invoer').value, B = schoonBewijs(w); const f = B.length === 8 && schoon(w).replace(/-/g, '').length === 8 ? await koppelMetBewijs(B) : await gebruikCode(w); if (f) q('kp-fout').textContent = f; else openKoppel(GEKOPPELD); }; q('kp-koppel').onclick = ga; q('kp-invoer').onkeydown = e => { if (e.key === 'Enter') ga(); }; }
+    if (q('kp-qr')) q('kp-qr').onclick = () => koppelQR();
+    if (q('kp-pk')) pkToon(q('kp-pk'), q('kp-fout'));
+    if (q('kp-ander')) q('kp-ander').ontoggle = () => { if (q('kp-ander').open) { if (q('kp-pk-terug')) pkVooraf('terug'); q('kp-invoer').focus(); } };
+    if (q('kp-pk-terug')) { if (!q('kp-ander')) pkVooraf('terug'); q('kp-pk-terug').onclick = async () => { const b = q('kp-pk-terug'); b.disabled = true; q('kp-fout').textContent = 'Kies je passkey...'; try { const al = await pkTerug(); openKoppel(al ? 'Dit apparaat gebruikt dit account al.' : 'Je account is terug! Je voortgang wordt nu opgehaald.'); } catch (e) { b.disabled = false; q('kp-fout').textContent = e.message; } }; }
     if (q('kp-nu')) q('kp-nu').onclick = async () => { q('kp-fout').textContent = 'Even bezig...'; const j = await koppelSync(true); q('kp-fout').textContent = j ? 'Alles is gelijkgezet.' : 'Dat lukte niet. Controleer je internet.'; };
-    if (q('kp-los')) q('kp-los').onclick = () => { if (!confirm('Ontkoppelen? Je voortgang blijft op dit apparaat staan, maar gaat niet meer mee naar je andere apparaten.')) return; schrijfK(null); openKoppel(); };
+    if (q('kp-weg')) q('kp-weg').onclick = async () => { if (!confirm('Je gegevens van de server halen?\n\nDan wissen we op de server: je voortgang van alle spellen, je Rommelbeesten-verzameling, je passkeys en, als je meedoet, je naam en scores op het scorebord. Op dit apparaat blijft je voortgang gewoon staan, maar je andere apparaten krijgen hem niet meer.\n\nDit apparaat bewaart daarna niets meer op de server, tot je zelf weer een koppelcode maakt.')) return; q('kp-fout').textContent = 'Even bezig...'; const f = await verwijderAccount(); if (f) { q('kp-fout').textContent = f; return; } openKoppel(); toonKoppelMelding('Je gegevens zijn van de server gehaald.'); };
+    if (q('kp-los')) q('kp-los').onclick = () => { if (!confirm('Ontkoppelen? Je voortgang blijft op dit apparaat staan, maar gaat niet meer mee naar je andere apparaten.')) return; schrijfK(null); IDB.leeg(); openKoppel(); };
     if (!dlg.open) dlg.showModal();
   }
-  API.koppel = openKoppel; API.koppelSync = koppelSync;
+  // ---------- de tijdmachine: eerdere versies van je spellen (30 dagen) bekijken en terugzetten, op al je apparaten tegelijk
+  const TM_SOORT = { botsing: 'van je andere apparaat', samen: 'van vóór het samenvoegen', opnieuw: 'van vóór opnieuw beginnen', weg: 'van vóór weghalen', hulp: 'van vóór hulp van Ruben', terug: 'van vóór terugzetten', dag: 'reservekopie' };
+  const tmKan = () => { try { const c = JSON.parse(localStorage.getItem(KV) || 'null'); return !!(c && c.tm); } catch (e) { return false; } };
+  const tmEsc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const tmDag = t => { const d = new Date(t), n = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5); return n === 0 ? 'Vandaag' : n === 1 ? 'Gisteren' : d.toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' }); };
+  const tmUur = t => new Date(t).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' });
+  async function tmVraag(pad, lijf) {
+    const K = leesK(), inst = await klaar, url = adres(inst); if (!K || !K.code || !url) throw new Error('Dit apparaat is niet gekoppeld.');
+    let r; try { r = await metTijd(url + pad, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(Object.assign({ code: K.code }, lijf)) }); } catch (e) { throw new Error('Dat lukte niet. Controleer je internet.'); }
+    const j = await r.json().catch(() => null);
+    if (j && j.fout === 'Niet gevonden') throw new Error('De tijdmachine is er nog niet. Probeer het later nog eens.');
+    if (!j || !j.ok) throw new Error((j && j.fout) || 'Dat lukte niet. Probeer het zo nog eens.');
+    return j;
+  }
+  // gelijkzetten, ook als het blok net al bezig was
+  async function tmSync(opties) { for (let i = 0; i < 20 && bezigK; i++) await new Promise(ok => setTimeout(ok, 400)); return koppelSync(true, opties); }
+  async function tijdmachine(sleutel, spel) {
+    const zet = html => { dlg.dataset.scherm = 'tijd'; dlg.innerHTML = '<div class="kp-in">' + html + '</div>'; const f = dlg.querySelector('.kp-keus, .kp-knop'); if (f) f.focus(); };
+    const knoppen = (terug, extra) => `<div class="kp-rij">${extra || ''}<button class="kp-knop" type="button" data-tm-terug="${tmEsc(terug)}">Terug</button></div>`;
+    const fout = (tekst, terug) => zet(`<h2>⏪ Tijdmachine</h2><p class="kp-fout" role="alert">${tmEsc(tekst)}</p>${knoppen(terug)}`);
+    dlg.onclick = e => { const t = e.target.closest('[data-tm-terug]'); if (t) { if (t.dataset.tmTerug === 'account') { dlg.onclick = null; openKoppel(); } else tijdmachine(t.dataset.tmTerug === 'spellen' ? '' : t.dataset.tmTerug, spel); } };
+    zet('<h2>⏪ Tijdmachine</h2><p class="kp-klein" role="status">Even kijken wat er bewaard is...</p>');
+    if (!sleutel) {
+      let j; try { await tmSync(); j = await tmVraag('/tijdmachine', {}); } catch (e) { return fout(e.message, 'account'); }
+      const lijst = j.spellen || [];
+      zet(`<h2>⏪ Tijdmachine</h2><p>Ging er iets mis? Van de laatste ${j.dagen || 30} dagen staan hier eerdere versies van je spellen. Kies een spel.</p>${lijst.length ? '<ul class="kp-lijst">' + lijst.map(s => `<li><button class="kp-keus" type="button" data-sleutel="${tmEsc(s.sleutel)}"><b>${tmEsc(s.naam)}</b><span>${s.n} ${s.n === 1 ? 'moment' : 'momenten'} · ${s.weg ? 'nu weggehaald' : 'laatst ' + tmDag(s.laatst).toLowerCase() + ' ' + tmUur(s.laatst)}</span></button></li>`).join('') + '</ul>' : '<p class="kp-klein">Er is nog niets bewaard. Speel eerst een tijdje: elke keer dat je spel verandert, onthoudt de tijdmachine hoe het daarvoor was.</p>'}${knoppen('account')}`);
+      dlg.querySelectorAll('[data-sleutel]').forEach(b => { b.onclick = () => tijdmachine(b.dataset.sleutel, lijst.find(s => s.sleutel === b.dataset.sleutel)); });
+      return;
+    }
+    let j; try { j = await tmVraag('/tijdmachine', { sleutel }); } catch (e) { return fout(e.message, 'spellen'); }
+    const uitleg = j.precies ? 'Je gaat precies terug naar dat moment. Wat er nu staat, blijft in de tijdmachine, dus je kunt het ook weer terugzetten.' : 'Je krijgt terug wat je toen had. Wat je daarna haalde, blijft gewoon staan.';
+    let dag = '', rijen = '';
+    for (const m of j.momenten || []) { const d = tmDag(m.t); if (d !== dag) { dag = d; rijen += `<li class="kp-dag">${tmEsc(d.charAt(0).toUpperCase() + d.slice(1))}</li>`; } rijen += `<li><button class="kp-keus" type="button" data-moment="${tmEsc(m.id)}"><b>${tmUur(m.t)}${TM_SOORT[m.soort] ? ` <i class="kp-label">${TM_SOORT[m.soort]}</i>` : ''}</b><span>${tmEsc(m.wat || 'een eerdere versie')}</span></button></li>`; }
+    zet(`<h2>⏪ ${tmEsc(j.naam)}</h2><p class="kp-klein"><b>Nu:</b> ${tmEsc(j.nu ? j.nu.wat || 'je huidige spel' : 'nog niets')}</p><p class="kp-klein">${uitleg}</p>${rijen ? '<ul class="kp-lijst">' + rijen + '</ul>' : '<p>Van dit spel is (nog) geen eerdere versie bewaard.</p>'}${knoppen('spellen')}`);
+    dlg.querySelectorAll('[data-moment]').forEach(b => { b.onclick = () => {
+      const m = j.momenten.find(x => x.id === b.dataset.moment);
+      zet(`<h2>Terugzetten?</h2><p>${tmEsc(j.naam)} gaat terug naar <b>${tmEsc(tmDag(m.t).toLowerCase())} om ${tmUur(m.t)}</b>${m.wat ? ': ' + tmEsc(m.wat) : ''}.</p><p class="kp-klein">${uitleg} Je andere apparaten krijgen het ook.</p><p class="kp-fout" id="kp-fout" role="status"></p><div class="kp-rij"><button class="kp-knop kp-hoofd" type="button" id="kp-ja">Zet terug</button><button class="kp-knop" type="button" data-tm-terug="${tmEsc(sleutel)}">Annuleren</button></div>`);
+      dlg.querySelector('#kp-ja').onclick = async () => {
+        const q = id => dlg.querySelector('#' + id); q('kp-ja').disabled = true; q('kp-fout').textContent = 'Even bezig...';
+        // eerst wat hier nog niet op de server stond (dat komt dan ook in de tijdmachine), dan terugzetten, dan het nieuwe moment ophalen
+        let r; try { await tmSync(); r = await tmVraag('/tijdmachine/terug', { sleutel, moment: m.id }); } catch (e) { q('kp-fout').textContent = e.message; q('kp-ja').disabled = false; return; }
+        const klaarTekst = r.al ? 'Alles van dat moment staat er al.' : '⏪ ' + j.naam + ' is teruggezet. Je andere apparaten krijgen het ook.';
+        // het spel van deze pagina: herladen, zodat het spel de teruggezette stand leest (zie bovenaan dit blok)
+        let weg = false; const hier = vanDezePagina(sleutel) && !r.al; addEventListener('pagehide', () => { weg = true; }, { once: true });
+        if (hier) try { sessionStorage.setItem('koppel-terug', klaarTekst); } catch (e) {}
+        await tmSync({ herlaad: hier });
+        await new Promise(ok => setTimeout(ok, 1500)); if (weg) return;
+        try { sessionStorage.removeItem('koppel-terug'); } catch (e) {}
+        zet(`<h2>⏪ Tijdmachine</h2><p>${tmEsc(klaarTekst)}</p>${knoppen('spellen', '<button class="kp-knop kp-hoofd" type="button" id="kp-dicht2">Sluiten</button>')}`);
+        dlg.querySelector('#kp-dicht2').onclick = () => dlg.close();
+      };
+    }; });
+  }
+  API.koppel = openKoppel; API.koppelSync = koppelSync; API.gebruikCode = gebruikCode; API.opnieuw = opnieuw; API.live = live; API.deurbel = () => LIVE.open();
   // ---------- betrouwbaarheid: hetzelfde spel maar in één tabblad tegelijk, anders overschrijven ze elkaars voortgang
   (function tabbladBewaker() {
     if (!('BroadcastChannel' in window)) return;
@@ -263,6 +1386,7 @@
       w.querySelector('[data-daar]').onclick = stopHier; }
     kanaal.postMessage({ soort: 'hallo', pagina: naam, van: ik });
   })();
+  try { if (sessionStorage.getItem('ander-apparaat')) { sessionStorage.removeItem('ander-apparaat'); addEventListener('load', () => setTimeout(() => toonKoppelMelding('Je speelt nu verder op je andere apparaat. Hier is het spel gestopt, zodat je voortgang niet wordt overschreven.', 'Oké', () => {}), 500)); } } catch (e) {}
   try { if (sessionStorage.getItem('ander-tabblad')) { sessionStorage.removeItem('ander-tabblad'); addEventListener('load', () => setTimeout(() => alert('Je speelt dit spel nu verder in een ander tabblad. Hier is het gestopt, zodat je voortgang niet wordt overschreven.'), 300)); } } catch (e) {}
   // ---------- betrouwbaarheid: een reservekopie van elke opslag; is een opslag kapot, dan komt de laatste goede terug
   (function reserve() {
@@ -278,25 +1402,55 @@
     addEventListener('error', e => { if (e && e.message) meld(e.message, (e.lineno || '') + ':' + (e.colno || '')); });
     addEventListener('unhandledrejection', e => { const r = e && e.reason; if (r && r.name === 'AbortError') return; meld('Onafgehandeld: ' + ((r && r.message) || r), ''); });
   })();
+  // offline: de service worker van de hele site (rommelhoekje-sw.js) en het manifest, zodat de site ook te installeren is
+  try {
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker && (location.protocol === 'https:' || location.hostname === 'localhost') && !/\/werkplaats[^/]*$/.test(location.pathname)) {
+      addEventListener('load', () => { navigator.serviceWorker.register('rommelhoekje-sw.js', { scope: './', updateViaCache: 'none' }).catch(() => {}); });
+      const link = (rel, href) => { if (document.head && !document.querySelector('link[rel="' + rel + '"]')) { const l = document.createElement('link'); l.rel = rel; l.href = href; document.head.appendChild(l); } };
+      link('manifest', 'rommelhoekje.webmanifest'); link('apple-touch-icon', 'rommelhoekje-icoon-180.png');
+    }
+  } catch (e) {}
   // iedereen heeft een account: zonder koppelcode maakt dit apparaat er zelf een, en bewaart de server de voortgang
-  setTimeout(() => { const K = leesK(); if (!K || !K.code) maakKoppeling().catch(() => {}); }, 2500);
+  try { const m = /^#koppel=([A-Za-z0-9-]{8,9})$/.exec(location.hash), B = m ? schoonBewijs(m[1]) : ''; if (m) { history.replaceState(null, '', location.pathname + location.search); if (isBewijs(B)) { bewijsWacht = true; const toon = () => koppelVraag(B); if (document.readyState === 'loading') addEventListener('DOMContentLoaded', toon); else toon(); } } } catch (e) {}
+  setTimeout(() => { const K = leesK(); if (!bewijsWacht && (!K || (!K.code && !K.uit))) maakKoppeling().catch(() => {}); }, 2500);
   // werd een opslag geweigerd (valsspelen)? Dan even uitleggen waarom de stand terug is gezet
+  // teruggezet met de tijdmachine (op deze pagina): die melding gaat voor
+  try { const t = sessionStorage.getItem('koppel-terug'); if (t) { for (const x of ['koppel-terug', 'koppel-opnieuw', 'koppel-samen', 'koppel-vervangen']) sessionStorage.removeItem(x); addEventListener('load', () => setTimeout(() => toonKoppelMelding(tmEsc(t)), 900)); } } catch (e) {}
   try { if (sessionStorage.getItem('koppel-vervangen')) { sessionStorage.removeItem('koppel-vervangen'); addEventListener('load', () => setTimeout(() => toonKoppelMelding('Je voortgang van je andere apparaat is opgehaald: daar was je verder.'), 900)); } } catch (e) {}
+  try { if (sessionStorage.getItem('koppel-opnieuw')) { sessionStorage.removeItem('koppel-opnieuw'); addEventListener('load', () => setTimeout(() => toonKoppelMelding('Op een ander apparaat ben je hier opnieuw begonnen. Je vorige voortgang is bewaard.'), 900)); } } catch (e) {}
+  try { if (sessionStorage.getItem('koppel-samen')) { sessionStorage.removeItem('koppel-samen'); addEventListener('load', () => setTimeout(() => toonKoppelMelding('Wat je op je andere apparaat deed, is erbij gezet.'), 900)); } } catch (e) {}
   try { const w = sessionStorage.getItem('koppel-geweigerd'); if (w) { sessionStorage.removeItem('koppel-geweigerd'); addEventListener('load', () => setTimeout(() => alert('Je voortgang ging sneller dan de server kon controleren (' + w + '), dus hij is teruggezet naar de laatste goedgekeurde stand.\n\nSpeel je hetzelfde spel in twee tabbladen of op twee apparaten tegelijk? Gebruik er dan één tegelijk, dan gebeurt dit niet meer. Klopt er iets niet, laat het Ruben weten via de ideeënbox.'), 400)); } } catch (e) {}
   // op de homepage en het scorebord een knopje
-  if (['index', '', 'scorebord'].includes(pagina)) addEventListener('DOMContentLoaded', () => { stijl(); const b = document.createElement('button'); b.className = 'kp-knopje'; b.type = 'button'; b.textContent = leesK() ? 'Apparaten gekoppeld' : 'Koppel je apparaten'; b.onclick = () => { openKoppel(); }; document.body.appendChild(b); });
+  if (['index', '', 'scorebord'].includes(pagina)) addEventListener('DOMContentLoaded', () => { stijl(); const b = document.createElement('button'); b.className = 'kp-knopje'; b.type = 'button'; b.textContent = (leesK() || {}).code ? 'Apparaten gekoppeld' : 'Koppel je apparaten'; b.onclick = () => { openKoppel(); }; document.body.appendChild(b); });
+  try { const hb = sessionStorage.getItem('koppel-hulp'); if (hb) { sessionStorage.removeItem('koppel-hulp'); const lijst = JSON.parse(hb); addEventListener('load', () => setTimeout(() => { toonHulp(lijst); setTimeout(() => koppelSync(true), 1500); }, 500)); } } catch (e) {}
   try { if (sessionStorage.getItem('koppel-melding')) { sessionStorage.removeItem('koppel-melding'); addEventListener('DOMContentLoaded', () => toonKoppelMelding('Je voortgang van je andere apparaat is opgehaald.')); } } catch (e) {}
   klaar.then(() => setTimeout(() => koppelSync(false), 600));
-  setInterval(() => { if (!document.hidden) koppelSync(true); }, 30000);
+  // kort na een verandering in een spel gelijkzetten (hooguit eens per 30 seconden), en anders elke minuut even kijken
+  let laatsteSync = 0, gepland = null;
+  const plan = ms => { if (gepland) return; gepland = setTimeout(() => { gepland = null; if (offline()) return naarWachtrij(); const nog = 30000 - (Date.now() - laatsteSync); if (nog > 0) return plan(nog); koppelSync(true); }, ms); };
+  const isV3 = () => { try { const c = JSON.parse(localStorage.getItem(KV) || 'null'); return !!(c && c.v === 3); } catch (e) { return false; } };
+  const naarWachtrij = () => { const K = leesK(); if (K && K.code && isV3()) klaar.then(inst => { const url = adres(inst); if (url) wachtrij(K, url); }); };
+  addEventListener('online', () => setTimeout(() => koppelSync(true), 1200));
+  try {
+    const zet = Storage.prototype.setItem, haalWeg = Storage.prototype.removeItem, opslag = localStorage;
+    Storage.prototype.setItem = function (k, v) { const r = zet.call(this, k, v); if (this === opslag && SLEUTELS.includes(k)) plan(5000); return r; };
+    Storage.prototype.removeItem = function (k) { const r = haalWeg.call(this, k); if (this === opslag && SLEUTELS.includes(k)) plan(5000); return r; };
+  } catch (e) {}
+  setInterval(() => { if (!document.hidden && Date.now() - laatsteSync > (LIVE.open() ? 295000 : 55000)) koppelSync(true); }, 60000);
   // eerst het spel laten opslaan, dan pas meesturen
   document.addEventListener('visibilitychange', () => { if (document.hidden) setTimeout(() => koppelSync(true), 400); });
   // bij het sluiten: als allerlaatste (na de opslag van het spel) nog snel versturen wat veranderd is
   addEventListener('load', () => addEventListener('pagehide', () => {
     const K = leesK(); if (!K || !K.code) return;
+    // het nieuwe koppelen: alleen het verschil
+    if (isV3()) { klaar.then(inst => { const url = adres(inst); if (url) (offline() ? wachtrij : sluitSync3)(K, url); }); return; }
+    if (K.v !== 2) return;
+    // wat bij het herladen nog wordt neergezet, sturen we niet (dat is de versie die het niet wordt)
+    let hs = {}; try { hs = JSON.parse(sessionStorage.getItem('koppel-herstel') || '{}') || {}; } catch (e) {}
     klaar.then(inst => { const url = (inst.scoreUrl || '').replace(/\/+$/, ''); if (!url) return; const items = {}; let grootte = 0;
-      for (const k of SLEUTELS) { let v = null; try { v = localStorage.getItem(k); } catch (e) {} if (v === null) continue; const h = hash(v), st = (K.staat || {})[k]; if (st && st.h === h) continue; if (grootte + v.length > 60000) continue; grootte += v.length; const t = Date.now(); items[k] = { t, data: v }; K.staat[k] = { h, t }; }
-      if (!Object.keys(items).length) return; schrijfK(K);
-      try { fetch(url + '/sync', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ code: K.code, items, bekend: {}, apparaat: APPARAAT }), keepalive: true }); } catch (e) {}
+      for (const k of SLEUTELS) { if (k in hs) continue; let v = null; try { v = localStorage.getItem(k); } catch (e) {} if (v === null) continue; const st = (K.staat || {})[k]; if (st && st.h === hash(v)) continue; if (grootte + v.length > 60000) continue; grootte += v.length; items[k] = { t: Date.now(), data: v, basis: st ? st.t || 0 : 0, basisH: st && st.h ? st.h : '' }; if (K.hulpUit && K.hulpUit[k]) items[k].hulp = K.hulpUit[k]; }
+      if (!Object.keys(items).length) return;
+      try { fetch(url + '/sync', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ v: 2, code: K.code, items, bekend: {}, apparaat: APPARAAT, alleenSturen: 1 }), keepalive: true }); } catch (e) {}
     });
   }));
   API.synchroniseer = synchroniseer;

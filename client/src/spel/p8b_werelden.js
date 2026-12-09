@@ -155,7 +155,7 @@ function beginScherm() {
   const br = $('rb-nieuwtje');
   if (oud && !opslag.nieuwGezien) {
     br.hidden = false;
-    br.innerHTML = `<p><b>${t('Rommelblok is helemaal vernieuwd!')}</b></p><p>${t('Een veel grotere wereld met biomen, rivieren, stromend water, grotten en echt craften. Je oude wereld past daar niet in, dus je begint opnieuw. Je oude wereld blijft wel bewaard in je browser.')}</p><p><button type="button" class="rb-knop klein" id="rb-nieuwtje-ok">${t('Begrepen')}</button></p>`;
+    br.innerHTML = `<p><b>${t('Blokkenrijk is helemaal vernieuwd!')}</b></p><p>${t('Een veel grotere wereld met biomen, rivieren, stromend water, grotten en echt craften. Je oude wereld past daar niet in, dus je begint opnieuw. Je oude wereld blijft wel bewaard in je browser.')}</p><p><button type="button" class="rb-knop klein" id="rb-nieuwtje-ok">${t('Begrepen')}</button></p>`;
     $('rb-nieuwtje-ok').onclick = () => { opslag.nieuwGezien = true; bewaarInst(); br.hidden = true; };
   } else br.hidden = true;
   openScherm('begin');
@@ -215,7 +215,7 @@ $('rb-bestand').addEventListener('change', async e => {
   const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f) return;
   if (f.size > 200 * 1048576) { melding(t('Dat bestand is te groot.')); return; }
   try { const n = await importeer(await f.text()); melding(t('Wereld geïmporteerd: {0}', n)); toonWerelden(); }
-  catch (er) { console.warn(er); melding(t('Dit is geen geldige Rommelblok-wereld.')); }
+  catch (er) { console.warn(er); melding(t('Dit is geen geldige Blokkenrijk-wereld.')); }
 });
 async function uitpakken(z, u8) { if (!z) return u8; const s = new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate-raw')); return new Uint8Array(await new Response(s).arrayBuffer()); }
 // streng controleren: alleen wat Rommelblok zelf maakt
