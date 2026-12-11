@@ -14,6 +14,7 @@ loop() { nr=$((nr+1)); local log="$LOGS/$(printf %02d $nr).log"; echo "=== $1"; 
 N=10 loop "zelfde zaadje, zelfde wereld (blok voor blok gelijk aan de site; alleen wat bewust veranderde mag anders)" node test/zelfde_wereld.js
 N=6 loop "pagina: veiligheidsbeleid en gedeelde blokken zoals op de site" node test/pagina.js
 N=4 loop "geen verwijzingen naar Limburg" node test/geen_limburg.js
+N=2 loop "de plek achter het beginscherm klopt nog met de wereldmaker" node test/menu_plek.js
 N=3 loop "de knop Samen spelen: uit zonder spelserver, aan met --samen" node test/samen_knop.js
 N=4 loop "spelserver: samen in een wereld, samen bouwen, valsspelen, de eigenaar en grenzen" node --disable-warning=ExperimentalWarning server/test/alles.js
 N=3 loop "browser: samen spelen zonder spelserver (een nette melding, en alleen spelen werkt gewoon)" node test/samen_zonder.js

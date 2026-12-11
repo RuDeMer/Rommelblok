@@ -59,9 +59,12 @@ function startWereld(gegevens, alsMenu) {
   wereldKlaar = false; spelBezig = !alsMenu; sinds = 0;
 }
 // achter het beginscherm: een mooie plek die langzaam ronddraait (alleen kijken, niets wordt bewaard)
+// MENU_PLEK is de startplek van de wereld 'rommelhoekje' (gen 3), vooraf uitgerekend: startPlek() kost op een trage telefoon
+// ruim een seconde, en dan bleef het scherm leeg voordat het beginscherm verscheen. test/menu_plek.js kijkt of hij nog klopt.
+const MENU_PLEK = { x: -64.5, y: 63.05, z: -46.5 };
 function startMenuWereld() {
   if (!R || menuWereld) return;
-  const zaad = G.zaadVan('rommelhoekje'), st = G.maakWereld(zaad).startPlek();
+  const zaad = G.zaadVan('rommelhoekje'), st = MENU_PLEK;
   startWereld({ id: 'menu', zaad, gen: 3, erts: 2, stand: 'bouwen', tijd: 0.31, dag: 3, speler: { pos: [st.x, st.y + 14, st.z], kijk: [0.8, -0.18], vliegt: true } }, true);
 }
 function menuTik(dt, nu) {
