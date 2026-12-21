@@ -96,6 +96,8 @@ body:not(.rb-speelt) .rb-kruis, body:not(.rb-speelt) .rb-onder, body:not(.rb-spe
 .rb-midden .rb-knoppen { justify-content: center; }
 .rb-klein { font-size: .86rem; color: var(--zacht); margin: .3rem 0 .5rem; line-height: 1.4; }
 .rb-link { color: var(--goud); font-weight: 800; }
+.rb-begin-voet .rb-link { background: rgba(14,20,38,.72); border-radius: 999px; padding: .4rem .9rem; text-decoration: none; }   /* over de bomen heen leesbaar */
+.rb-begin-voet .rb-link:hover { text-decoration: underline; }
 /* gesegmenteerde tabbladen en chips */
 .rb-segment { display: flex; gap: 3px; background: var(--veld); border-radius: 999px; padding: 3px; }
 .rb-segment button { cursor: pointer; border: 0; border-radius: 999px; background: transparent; color: var(--zacht); font-weight: 600; font-size: .86rem; padding: .42rem .8rem; white-space: nowrap; }
